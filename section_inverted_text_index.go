@@ -86,7 +86,7 @@ func mergeAndPersistInvertedSection(segments []*SegmentBase, dropsIn []*roaring.
 	var bufMaxVarintLen64 []byte = make([]byte, binary.MaxVarintLen64)
 	var bufLoc []byte
 
-	var postings *PostingsList
+	var postings, cardPL *PostingsList
 	var postItr *PostingsIterator
 
 	fieldAddrs := make(map[int]int)
@@ -245,11 +245,12 @@ func mergeAndPersistInvertedSection(segments []*SegmentBase, dropsIn []*roaring.
 				var newCard uint64
 				lowItrIdxs, lowItrVals := enumerator.GetLowIdxsAndValues()
 				for i, idx := range lowItrIdxs {
-					pl, err := dicts[idx].postingsListFromOffset(lowItrVals[i], drops[idx], nil)
+					// one list, read again for each (only its count is kept)
+					cardPL, err = dicts[idx].postingsListFromOffset(lowItrVals[i], drops[idx], cardPL)
 					if err != nil {
 						return nil, err
 					}
-					newCard += pl.Count()
+					newCard += cardPL.Count()
 				}
 				// compute correct chunk size with this
 				chunkSize, err := getChunkSize(chunkMode, newCard, newSegDocCount)

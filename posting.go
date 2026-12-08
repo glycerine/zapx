@@ -174,8 +174,11 @@ func (p *PostingsList) iterator(includeFreq, includeNorm, includeLocs bool,
 		nextSegmentLocs := rv.nextSegmentLocs[:0]
 
 		buf := rv.buf
+		allIt := rv.allIt
 
 		*rv = PostingsIterator{} // clear the struct
+
+		rv.allIt = allIt
 
 		rv.freqNormReader = freqNormReader
 		rv.locReader = locReader
@@ -219,7 +222,12 @@ func (p *PostingsList) iterator(includeFreq, includeNorm, includeLocs bool,
 		rv.incrementBytesRead(rv.locReader.getBytesRead())
 	}
 
-	rv.all = p.postings.Iterator()
+	// the roaring iterator too is the last one's, initialized again
+	if rv.allIt == nil {
+		rv.allIt = new(roaring.IntIterator)
+	}
+	rv.allIt.Initialize(p.postings)
+	rv.all = rv.allIt
 	if p.except != nil {
 		rv.ActualBM = roaring.AndNot(p.postings, p.except)
 		rv.Actual = rv.ActualBM.Iterator()
@@ -329,6 +337,7 @@ func (rv *PostingsList) init1Hit(fstVal uint64) error {
 type PostingsIterator struct {
 	postings *PostingsList
 	all      roaring.IntPeekable
+	allIt    *roaring.IntIterator // all's, kept for the next use
 	Actual   roaring.IntPeekable
 	ActualBM *roaring.Bitmap
 
