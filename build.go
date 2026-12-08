@@ -240,6 +240,7 @@ func InitSegmentBase(mem []byte, memCRC uint32, chunkMode uint32, numDocs uint64
 		geoIndexCache:       newGeoIndexCache(),
 		nstIndexCache:       newNestedIndexCache(),
 		trainedIndexCache:   newTrainedIndexCache(),
+		flCache:             &fieldLensCache{},
 		// following fields gets populated by loadFields
 		fieldsMap:     make(map[string]uint16),
 		fieldsOptions: make(map[string]index.FieldIndexingOptions),

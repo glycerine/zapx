@@ -79,6 +79,7 @@ func (z *ZapPlugin) open(path string, config map[string]interface{}) (segment.Se
 			geoIndexCache:     newGeoIndexCache(),
 			nstIndexCache:     newNestedIndexCache(),
 			trainedIndexCache: newTrainedIndexCache(),
+			flCache:           &fieldLensCache{},
 			fieldDvReaders:    make([][]*docValueReader, len(segmentSections)),
 			config:            config,
 			stats:             zapStats,
@@ -158,6 +159,7 @@ type SegmentBase struct {
 	trainedIndexCache *trainedIndexCache
 	synIndexCache     *synonymIndexCache
 	geoIndexCache     *geoIndexCache
+	flCache           *fieldLensCache // FieldLengths, decoded
 	nstIndexCache     *nestedIndexCache
 
 	// segment level stats that are tracked and reported as part of the segment's lifecycle
