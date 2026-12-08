@@ -275,9 +275,10 @@ func (s *interim) convert() (uint64, uint64, error) {
 		"fieldsOptions": s.FieldsOptions,
 		"stats":         s.stats,
 	}
+	// the format always, so that a pooled opaque keeps none from before
+	args["locFmt"] = locFormatConfig(s.config)
 	if s.config != nil {
 		args["config"] = s.config
-		args["locFmt"] = locFormatConfig(s.config)
 	}
 	if s.opaque == nil {
 		s.opaque = map[int]resetable{}

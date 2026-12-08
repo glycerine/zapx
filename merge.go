@@ -250,9 +250,9 @@ func mergeToWriter(segments []*SegmentBase, drops []*roaring.Bitmap,
 		"fieldsOptions": fieldsOptions,
 		"stats":         stats,
 	}
+	args["locFmt"] = locFormatConfig(config)
 	if config != nil {
 		args["config"] = config
-		args["locFmt"] = locFormatConfig(config)
 	}
 
 	if numDocs > 0 {

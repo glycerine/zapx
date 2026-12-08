@@ -1144,6 +1144,7 @@ func (io *invertedIndexOpaque) Reset() (err error) {
 	// cleanup stuff over here
 	io.results = nil
 	io.init = false
+	io.locFmt = locsPlain
 	io.chunkMode = 0
 	io.FieldsMap = nil
 	io.FieldsOptions = nil
