@@ -335,6 +335,7 @@ type PostingsIterator struct {
 	currChunk      uint32
 	freqNormReader *chunkedIntDecoder
 	locReader      *chunkedIntDecoder
+	locState       locState // previous location, for delta-encoded locations
 
 	next            Posting            // reused across Next() calls
 	nextLocs        []Location         // reused across Next() calls
@@ -471,6 +472,9 @@ func decodeFreqHasLocs(freqHasLocs uint64) (uint64, bool) {
 // readLocation processes all the integers on the stream representing a single
 // location.
 func (i *PostingsIterator) readLocation(l *Location) error {
+	if i.postings.sb.deltaLocs {
+		return i.readDeltaLocation(l)
+	}
 	// read off field
 	fieldID, err := i.locReader.readUvarint()
 	if err != nil {
@@ -581,6 +585,7 @@ func (i *PostingsIterator) nextAtOrAfter(atOrAfter uint64) (segment.Posting, err
 
 		j := 0
 		var nextLoc *Location
+		i.locState = newLocState()               // delta-encoded locations restart per run
 		startBytesRemaining := i.locReader.Len() // # bytes remaining in the locReader
 		for startBytesRemaining-i.locReader.Len() < int(numLocsBytes) {
 			if len(i.nextLocs) > j {
@@ -944,4 +949,55 @@ func (l *Location) Pos() uint64 {
 // ArrayPositions returns the array position vector associated with this occurrence
 func (l *Location) ArrayPositions() []uint64 {
 	return l.ap
+}
+
+// readDeltaLocation reads one location of VersionDeltaLocs (appendLoc).
+func (i *PostingsIterator) readDeltaLocation(l *Location) error {
+	st := &i.locState
+	h, err := i.locReader.readUvarint()
+	if err != nil {
+		return fmt.Errorf("error reading location pos: %v", err)
+	}
+	ds, err := i.locReader.readUvarint()
+	if err != nil {
+		return fmt.Errorf("error reading location start: %v", err)
+	}
+	dl, err := i.locReader.readUvarint()
+	if err != nil {
+		return fmt.Errorf("error reading location end: %v", err)
+	}
+	pos := uint64(int64(st.pos) + unzigzag(h>>1))
+	start := uint64(int64(st.start) + unzigzag(ds))
+	end := uint64(int64(start) + unzigzag(dl))
+	numArrayPos := uint64(0)
+	if h&1 == 1 {
+		if st.field, err = i.locReader.readUvarint(); err != nil {
+			return fmt.Errorf("error reading location field: %v", err)
+		}
+		if numArrayPos, err = i.locReader.readUvarint(); err != nil {
+			return fmt.Errorf("error reading location num array pos: %v", err)
+		}
+	}
+	if st.field >= uint64(len(i.postings.sb.fieldsInv)) {
+		return fmt.Errorf("location field %d out of range", st.field)
+	}
+	st.pos, st.start = pos, start
+
+	l.field = i.postings.sb.fieldsInv[st.field]
+	l.pos = pos
+	l.start = start
+	l.end = end
+	if cap(l.ap) < int(numArrayPos) {
+		l.ap = make([]uint64, int(numArrayPos))
+	} else {
+		l.ap = l.ap[:int(numArrayPos)]
+	}
+	for k := 0; k < int(numArrayPos); k++ {
+		ap, err := i.locReader.readUvarint()
+		if err != nil {
+			return fmt.Errorf("error reading array position: %v", err)
+		}
+		l.ap[k] = ap
+	}
+	return nil
 }

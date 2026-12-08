@@ -41,13 +41,13 @@ const docDropped = math.MaxUint64 // sentinel docNum to represent a deleted doc
 func (z *ZapPlugin) Merge(segments []seg.Segment, drops []*roaring.Bitmap, path string,
 	closeCh chan struct{}, s seg.StatsReporter) (
 	[][]uint64, uint64, error) {
-	return z.merge(segments, drops, path, closeCh, s, nil)
+	return z.merge(segments, drops, path, closeCh, s, z.withFormat(nil))
 }
 
 func (z *ZapPlugin) MergeUsing(segments []seg.Segment, drops []*roaring.Bitmap, path string,
 	closeCh chan struct{}, s seg.StatsReporter, config map[string]interface{}) (
 	[][]uint64, uint64, error) {
-	return z.merge(segments, drops, path, closeCh, s, config)
+	return z.merge(segments, drops, path, closeCh, s, z.withFormat(config))
 }
 
 func (*ZapPlugin) merge(segments []seg.Segment, drops []*roaring.Bitmap, path string,
@@ -153,7 +153,8 @@ func mergeSegmentBasesToWriter(segmentBases []*SegmentBase, drops []*roaring.Bit
 		return nil, 0, err
 	}
 
-	err = persistFooter(numDocs, storedIndexOffset, sectionsIndexOffset, chunkMode, cr.Sum32(), w, w.id)
+	err = persistFooter(numDocs, storedIndexOffset, sectionsIndexOffset, chunkMode,
+		versionFor(deltaLocsConfig(config)), cr.Sum32(), w, w.id)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -251,6 +252,7 @@ func mergeToWriter(segments []*SegmentBase, drops []*roaring.Bitmap,
 	}
 	if config != nil {
 		args["config"] = config
+		args["deltaLocs"] = deltaLocsConfig(config)
 	}
 
 	if numDocs > 0 {
@@ -344,8 +346,8 @@ func mergeTermFreqNormLocsByCopying(term []byte, postItr *PostingsIterator,
 
 func mergeTermFreqNormLocs(fieldsMap map[string]uint16, term []byte, postItr *PostingsIterator,
 	newDocNums []uint64, newRoaring *roaring.Bitmap,
-	tfEncoder *chunkedIntCoder, locEncoder *chunkedIntCoder, bufLoc []uint64) (
-	lastDocNum uint64, lastFreq uint64, lastNorm uint64, bufLocOut []uint64, err error) {
+	tfEncoder *chunkedIntCoder, locEncoder *chunkedIntCoder, bufLoc []byte, deltaLocs bool) (
+	lastDocNum uint64, lastFreq uint64, lastNorm uint64, bufLocOut []byte, err error) {
 	next, err := postItr.Next()
 	for next != nil && err == nil {
 		hitNewDocNum := newDocNums[next.Number()]
@@ -377,34 +379,19 @@ func mergeTermFreqNormLocs(fieldsMap map[string]uint16, term []byte, postItr *Po
 		}
 
 		if len(locs) > 0 {
-			numBytesLocs := 0
+			bufLoc = bufLoc[:0]
+			st := newLocState()
 			for _, loc := range locs {
-				ap := loc.ArrayPositions()
-				numBytesLocs += totalUvarintBytes(uint64(fieldsMap[loc.Field()]-1),
-					loc.Pos(), loc.Start(), loc.End(), uint64(len(ap)), ap)
+				bufLoc = appendLoc(bufLoc, &st, deltaLocs, uint64(fieldsMap[loc.Field()]-1),
+					loc.Pos(), loc.Start(), loc.End(), loc.ArrayPositions())
 			}
-
-			err = locEncoder.Add(hitNewDocNum, uint64(numBytesLocs))
+			err = locEncoder.Add(hitNewDocNum, uint64(len(bufLoc)))
 			if err != nil {
 				return 0, 0, 0, nil, err
 			}
-
-			for _, loc := range locs {
-				ap := loc.ArrayPositions()
-				if cap(bufLoc) < 5+len(ap) {
-					bufLoc = make([]uint64, 0, 5+len(ap))
-				}
-				args := bufLoc[0:5]
-				args[0] = uint64(fieldsMap[loc.Field()] - 1)
-				args[1] = loc.Pos()
-				args[2] = loc.Start()
-				args[3] = loc.End()
-				args[4] = uint64(len(ap))
-				args = append(args, ap...)
-				err = locEncoder.Add(hitNewDocNum, args...)
-				if err != nil {
-					return 0, 0, 0, nil, err
-				}
+			err = locEncoder.AddBytes(hitNewDocNum, bufLoc)
+			if err != nil {
+				return 0, 0, 0, nil, err
 			}
 		}
 

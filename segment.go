@@ -132,6 +132,7 @@ type SegmentBase struct {
 
 	mem                 []byte
 	memCRC              uint32
+	deltaLocs           bool // term locations are delta-encoded (VersionDeltaLocs)
 	chunkMode           uint32
 	fieldsMap           map[string]uint16                     // fieldName -> fieldID+1
 	fieldsOptions       map[string]index.FieldIndexingOptions // fieldName -> fieldOptions
@@ -276,9 +277,10 @@ func (s *Segment) loadConfig() error {
 
 	// read 32-bit version
 	s.version = binary.BigEndian.Uint32(s.mm[verOffset : verOffset+4])
-	if s.version != Version {
-		return fmt.Errorf("unsupported version %d != %d", s.version, Version)
+	if s.version != Version && s.version != VersionDeltaLocs {
+		return fmt.Errorf("unsupported version %d: want %d or %d", s.version, Version, VersionDeltaLocs)
 	}
+	s.deltaLocs = s.version == VersionDeltaLocs
 
 	// read 32-bit chunk mode
 	s.chunkMode = binary.BigEndian.Uint32(s.mm[chunkOffset : chunkOffset+4])

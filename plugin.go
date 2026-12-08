@@ -16,12 +16,28 @@ package zap
 
 // ZapPlugin implements the Plugin interface of
 // the blevesearch/scorch_segment_api pkg
-type ZapPlugin struct{}
+type ZapPlugin struct {
+	deltaLocs bool // writes VersionDeltaLocs segments
+}
+
+// NewDeltaLocsPlugin is a ZapPlugin writing segments of VersionDeltaLocs,
+// with term locations delta-encoded; it opens segments of Version too.
+func NewDeltaLocsPlugin() *ZapPlugin { return &ZapPlugin{deltaLocs: true} }
+
+// withFormat is config (copied) saying which format z writes.
+func (z *ZapPlugin) withFormat(config map[string]interface{}) map[string]interface{} {
+	rv := make(map[string]interface{}, len(config)+1)
+	for k, v := range config {
+		rv[k] = v
+	}
+	rv[deltaLocsConfigKey] = z.deltaLocs
+	return rv
+}
 
 func (*ZapPlugin) Type() string {
 	return Type
 }
 
-func (*ZapPlugin) Version() uint32 {
-	return Version
+func (z *ZapPlugin) Version() uint32 {
+	return versionFor(z.deltaLocs)
 }

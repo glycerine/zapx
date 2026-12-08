@@ -123,7 +123,7 @@ func persistFieldsSection(fieldsInv []string,
 const FooterSize = 4 + 4 + 4 + 4 + 8 + 8 + 8
 
 func persistFooter(numDocs, storedIndexOffset, sectionsIndexOffset uint64,
-	chunkMode, crcBeforeFooter uint32, writerIn io.Writer, fileWriterID string) error {
+	chunkMode, version, crcBeforeFooter uint32, writerIn io.Writer, fileWriterID string) error {
 	w := NewCountHashWriter(writerIn)
 	w.crc = crcBeforeFooter
 
@@ -164,7 +164,7 @@ func persistFooter(numDocs, storedIndexOffset, sectionsIndexOffset uint64,
 	}
 
 	// write out 32-bit version
-	err = binary.Write(w, binary.BigEndian, Version)
+	err = binary.Write(w, binary.BigEndian, version)
 	if err != nil {
 		return err
 	}

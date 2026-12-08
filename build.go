@@ -136,7 +136,8 @@ func rewriteSegmentBase(sb *SegmentBase, path string) error {
 	closeCh := make(chan struct{})
 	defer close(closeCh)
 	_, _, err := mergeSegmentBases([]*SegmentBase{sb}, []*roaring.Bitmap{nil},
-		path, DefaultChunkMode, closeCh, nil, nil, sb.stats)
+		path, DefaultChunkMode, closeCh, nil,
+		map[string]interface{}{deltaLocsConfigKey: sb.deltaLocs}, sb.stats)
 	if err != nil {
 		return err
 	}
@@ -163,7 +164,7 @@ func persistSegmentBaseToWriter(sb *SegmentBase, w io.Writer) (int, error) {
 	}
 
 	err = persistFooter(sb.numDocs, sb.storedIndexOffset, sb.sectionsIndexOffset,
-		sb.chunkMode, sb.memCRC, br, sb.fileReader.id)
+		sb.chunkMode, versionFor(sb.deltaLocs), sb.memCRC, br, sb.fileReader.id)
 	if err != nil {
 		return 0, err
 	}
@@ -245,6 +246,7 @@ func InitSegmentBase(mem []byte, memCRC uint32, chunkMode uint32, numDocs uint64
 		fieldsInv:     make([]string, 0),
 		config:        config,
 		stats:         stats,
+		deltaLocs:     deltaLocsConfig(config),
 	}
 	sb.updateSize()
 

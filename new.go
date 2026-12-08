@@ -42,12 +42,12 @@ var ValidateDocFields = func(field index.Field) error {
 // New creates an in-memory zap-encoded SegmentBase from a set of Documents
 func (z *ZapPlugin) New(results []index.Document) (
 	segment.Segment, uint64, error) {
-	return z.newWithChunkMode(results, DefaultChunkMode, nil)
+	return z.newWithChunkMode(results, DefaultChunkMode, z.withFormat(nil))
 }
 
 func (z *ZapPlugin) NewUsing(results []index.Document, config map[string]interface{}) (
 	segment.Segment, uint64, error) {
-	return z.newWithChunkMode(results, DefaultChunkMode, config)
+	return z.newWithChunkMode(results, DefaultChunkMode, z.withFormat(config))
 }
 
 func (z *ZapPlugin) newWithChunkMode(results []index.Document,
@@ -250,6 +250,7 @@ func (s *interim) convert() (uint64, uint64, error) {
 	}
 	if s.config != nil {
 		args["config"] = s.config
+		args["deltaLocs"] = deltaLocsConfig(s.config)
 	}
 	if s.opaque == nil {
 		s.opaque = map[int]resetable{}
