@@ -186,12 +186,24 @@ type interimFreqNorm struct {
 	numLocs int
 }
 
+// interimLoc is a term location while a segment is built: the analyzed
+// location itself, not a copy (the document is held until the segment
+// is written), and the field it is recorded under.
 type interimLoc struct {
-	fieldID   uint16
-	pos       uint64
-	start     uint64
-	end       uint64
-	arrayposs []uint64
+	loc     *index.TokenLocation
+	fieldID uint16
+}
+
+func (l *interimLoc) pos() uint64   { return uint64(l.loc.Position) }
+func (l *interimLoc) start() uint64 { return uint64(l.loc.Start) }
+func (l *interimLoc) end() uint64   { return uint64(l.loc.End) }
+
+// arrayposs is nil when the location has no array positions.
+func (l *interimLoc) arrayposs() []uint64 {
+	if len(l.loc.ArrayPositions) > 0 {
+		return l.loc.ArrayPositions
+	}
+	return nil
 }
 
 func (s *interim) convert() (uint64, uint64, error) {

@@ -539,8 +539,8 @@ func (io *invertedIndexOpaque) writeDicts(w *FileWriter) error {
 					numBytesLocs := 0
 					for _, loc := range locs[locOffset : locOffset+freqNorm.numLocs] {
 						numBytesLocs += totalUvarintBytes(
-							uint64(loc.fieldID), loc.pos, loc.start, loc.end,
-							uint64(len(loc.arrayposs)), loc.arrayposs)
+							uint64(loc.fieldID), loc.pos(), loc.start(), loc.end(),
+							uint64(len(loc.arrayposs())), loc.arrayposs())
 					}
 
 					err = locEncoder.Add(docNum, uint64(numBytesLocs))
@@ -549,13 +549,13 @@ func (io *invertedIndexOpaque) writeDicts(w *FileWriter) error {
 					}
 					for _, loc := range locs[locOffset : locOffset+freqNorm.numLocs] {
 						err = locEncoder.Add(docNum,
-							uint64(loc.fieldID), loc.pos, loc.start, loc.end,
-							uint64(len(loc.arrayposs)))
+							uint64(loc.fieldID), loc.pos(), loc.start(), loc.end(),
+							uint64(len(loc.arrayposs())))
 						if err != nil {
 							return err
 						}
 
-						err = locEncoder.Add(docNum, loc.arrayposs...)
+						err = locEncoder.Add(docNum, loc.arrayposs()...)
 						if err != nil {
 							return err
 						}
@@ -731,17 +731,7 @@ func (io *invertedIndexOpaque) process(field index.Field, fieldID uint16, docNum
 						if loc.Field != "" {
 							locf = uint16(io.getOrDefineField(loc.Field))
 						}
-						var arrayposs []uint64
-						if len(loc.ArrayPositions) > 0 {
-							arrayposs = loc.ArrayPositions
-						}
-						locs = append(locs, interimLoc{
-							fieldID:   locf,
-							pos:       uint64(loc.Position),
-							start:     uint64(loc.Start),
-							end:       uint64(loc.End),
-							arrayposs: arrayposs,
-						})
+						locs = append(locs, interimLoc{loc: loc, fieldID: locf})
 					}
 
 					io.Locs[pid] = locs
