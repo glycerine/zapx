@@ -100,7 +100,22 @@ type locRunWriter struct {
 	n                           int
 	dp, ds, ln                  [blockLocs]int64
 	lastPos, lastStart          int64
+
+	// counting: keep only the count of the bytes (counted), not them
+	counting bool
+	counted  int
 }
+
+// spill, when counting, counts the bytes so far and drops them.
+func (w *locRunWriter) spill() {
+	if w.counting {
+		w.counted += len(w.buf)
+		w.buf = w.buf[:0]
+	}
+}
+
+// size is the bytes of the run so far, counted or kept.
+func (w *locRunWriter) size() int { return w.counted + len(w.buf) }
 
 // reset starts a run of format f, appending to buf.
 func (w *locRunWriter) reset(f locFormat, buf []byte) {
@@ -132,6 +147,7 @@ func (w *locRunWriter) add(field, pos, start, end uint64, ap []uint64) {
 	w.n++
 	if w.n == blockLocs {
 		w.flushBlock()
+		w.spill()
 	}
 }
 
