@@ -1,7 +1,9 @@
 package zap
 
 import (
+	"slices"
 	"strings"
+	"sync/atomic"
 
 	index "github.com/blevesearch/bleve_index_api"
 )
@@ -10,6 +12,10 @@ type stubDocument struct {
 	id        string
 	fields    []*stubField
 	composite []*stubField
+	// packedFields: the fields visited as packedTermsField, counting
+	// in packedMaps the calls for their TokenFreqs
+	packedFields []int
+	packedMaps   *atomic.Int64
 }
 
 func (s *stubDocument) StoredFieldsBytes() uint64 {
@@ -25,7 +31,11 @@ func (s *stubDocument) Size() int {
 }
 
 func (s *stubDocument) VisitFields(visitor index.FieldVisitor) {
-	for _, f := range s.fields {
+	for i, f := range s.fields {
+		if slices.Contains(s.packedFields, i) {
+			visitor(&packedTermsField{stubField: f, maps: s.packedMaps})
+			continue
+		}
 		visitor(f)
 	}
 }
