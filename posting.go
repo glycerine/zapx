@@ -472,7 +472,7 @@ func decodeFreqHasLocs(freqHasLocs uint64) (uint64, bool) {
 // readLocation processes all the integers on the stream representing a single
 // location.
 func (i *PostingsIterator) readLocation(l *Location) error {
-	if i.postings.sb.deltaLocs {
+	if i.postings.sb.locFmt == locsDelta {
 		return i.readDeltaLocation(l)
 	}
 	// read off field
@@ -581,6 +581,10 @@ func (i *PostingsIterator) nextAtOrAfter(atOrAfter uint64) (segment.Posting, err
 		numLocsBytes, err := i.locReader.readUvarint()
 		if err != nil {
 			return nil, fmt.Errorf("error reading location numLocsBytes: %v", err)
+		}
+
+		if i.postings.sb.locFmt == locsBlock {
+			return rv, i.readBlockLocations(rv, int(numLocsBytes))
 		}
 
 		j := 0
@@ -1000,4 +1004,36 @@ func (i *PostingsIterator) readDeltaLocation(l *Location) error {
 		l.ap[k] = ap
 	}
 	return nil
+}
+
+// readBlockLocations reads a run of n bytes of block-packed locations
+// (VersionBlockLocs) into rv.
+func (i *PostingsIterator) readBlockLocations(rv *Posting, n int) error {
+	b := i.locReader.takeBytes(n)
+	if b == nil {
+		return fmt.Errorf("block locations: %d bytes past the chunk", n)
+	}
+	fieldsInv := i.postings.sb.fieldsInv
+	j := 0
+	var bad error
+	err := decodeBlockRun(b, func(field, pos, start, end uint64, ap []uint64) {
+		if field >= uint64(len(fieldsInv)) {
+			bad = fmt.Errorf("location field %d out of range", field)
+			return
+		}
+		var l *Location
+		if j < len(i.nextLocs) {
+			l = &i.nextLocs[j]
+		} else {
+			l = &Location{}
+		}
+		j++
+		l.field, l.pos, l.start, l.end = fieldsInv[field], pos, start, end
+		l.ap = append(l.ap[:0], ap...)
+		rv.locs = append(rv.locs, l)
+	})
+	if err != nil {
+		return err
+	}
+	return bad
 }

@@ -81,7 +81,7 @@ func (i *invertedTextIndexSection) AddrForField(opaque map[int]resetable, fieldI
 func mergeAndPersistInvertedSection(segments []*SegmentBase, dropsIn []*roaring.Bitmap,
 	fieldsInv []string, fieldsMap map[string]uint16, fieldsOptions map[string]index.FieldIndexingOptions,
 	fieldsSame bool, newDocNumsIn [][]uint64, newSegDocCount uint64, chunkMode uint32, w *FileWriter,
-	closeCh chan struct{}, deltaLocs bool) (map[int]int, error) {
+	closeCh chan struct{}, locFmt locFormat) (map[int]int, error) {
 	var bufMaxVarintLen64 []byte = make([]byte, binary.MaxVarintLen64)
 	var bufLoc []byte
 
@@ -108,7 +108,7 @@ func mergeAndPersistInvertedSection(segments []*SegmentBase, dropsIn []*roaring.
 	}
 	// location bytes copy only between segments of the same format
 	for _, segment := range segments {
-		if segment.deltaLocs != deltaLocs {
+		if segment.locFmt != locFmt {
 			copyFlag = false
 			break
 		}
@@ -278,7 +278,7 @@ func mergeAndPersistInvertedSection(segments []*SegmentBase, dropsIn []*roaring.
 			} else {
 				lastDocNum, lastFreq, lastNorm, bufLoc, err = mergeTermFreqNormLocs(
 					fieldsMap, term, postItr, newDocNums[itrI], newRoaring,
-					tfEncoder, locEncoder, bufLoc, deltaLocs)
+					tfEncoder, locEncoder, bufLoc, locFmt)
 			}
 			if err != nil {
 				return nil, err
@@ -428,7 +428,7 @@ func (i *invertedTextIndexSection) Merge(opaque map[int]resetable, segments []*S
 	w *FileWriter, closeCh chan struct{}) error {
 	io := i.getInvertedIndexOpaque(opaque)
 	fieldAddrs, err := mergeAndPersistInvertedSection(segments, drops, fieldsInv,
-		io.FieldsMap, io.FieldsOptions, io.fieldsSame, newDocNumsIn, io.numDocs, io.chunkMode, w, closeCh, io.deltaLocs)
+		io.FieldsMap, io.FieldsOptions, io.fieldsSame, newDocNumsIn, io.numDocs, io.chunkMode, w, closeCh, io.locFmt)
 	if err != nil {
 		return err
 	}
@@ -580,8 +580,8 @@ func (io *invertedIndexOpaque) writeDicts(w *FileWriter) error {
 				}
 
 				if freqNorm.numLocs > 0 {
-					locBuf = locBuf[:0]
-					st := newLocState()
+					var lw locRunWriter
+					lw.reset(io.locFmt, locBuf[:0])
 					docRuns := runs[runOffset : runOffset+int(freqNorm.numRuns)]
 					runOffset += int(freqNorm.numRuns)
 					numUnpacked := freqNorm.numLocs
@@ -589,7 +589,7 @@ func (io *invertedIndexOpaque) writeDicts(w *FileWriter) error {
 						numUnpacked -= r.n
 					}
 					for _, loc := range locs[locOffset : locOffset+numUnpacked] {
-						locBuf = appendLoc(locBuf, &st, io.deltaLocs, uint64(loc.fieldID),
+						lw.add(uint64(loc.fieldID),
 							loc.pos(), loc.start(), loc.end(), loc.arrayposs())
 					}
 					for _, r := range docRuns {
@@ -598,9 +598,10 @@ func (io *invertedIndexOpaque) writeDicts(w *FileWriter) error {
 							ap = nil
 						}
 						visitPacked(r.packed, r.n, func(pos, start, end uint64) {
-							locBuf = appendLoc(locBuf, &st, io.deltaLocs, uint64(r.fieldID), pos, start, end, ap)
+							lw.add(uint64(r.fieldID), pos, start, end, ap)
 						})
 					}
+					locBuf = lw.finish()
 					err = locEncoder.Add(docNum, uint64(len(locBuf)))
 					if err != nil {
 						return err
@@ -1059,8 +1060,8 @@ type invertedIndexOpaque struct {
 
 	chunkMode uint32
 
-	// deltaLocs: write term locations delta-encoded (VersionDeltaLocs)
-	deltaLocs bool
+	// locFmt: how term locations are written
+	locFmt locFormat
 
 	// indicates whethere the following structs are initialized
 	init bool
@@ -1203,7 +1204,7 @@ func (i *invertedIndexOpaque) Set(key string, val interface{}) {
 		i.FieldsInv = val.([]string)
 	case "numDocs":
 		i.numDocs = val.(uint64)
-	case "deltaLocs":
-		i.deltaLocs = val.(bool)
+	case "locFmt":
+		i.locFmt = val.(locFormat)
 	}
 }

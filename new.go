@@ -287,7 +287,7 @@ func (s *interim) convert() (uint64, uint64, error) {
 	}
 	if s.config != nil {
 		args["config"] = s.config
-		args["deltaLocs"] = deltaLocsConfig(s.config)
+		args["locFmt"] = locFormatConfig(s.config)
 	}
 	if s.opaque == nil {
 		s.opaque = map[int]resetable{}

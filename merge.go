@@ -154,7 +154,7 @@ func mergeSegmentBasesToWriter(segmentBases []*SegmentBase, drops []*roaring.Bit
 	}
 
 	err = persistFooter(numDocs, storedIndexOffset, sectionsIndexOffset, chunkMode,
-		versionFor(deltaLocsConfig(config)), cr.Sum32(), w, w.id)
+		versionOf(locFormatConfig(config)), cr.Sum32(), w, w.id)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -252,7 +252,7 @@ func mergeToWriter(segments []*SegmentBase, drops []*roaring.Bitmap,
 	}
 	if config != nil {
 		args["config"] = config
-		args["deltaLocs"] = deltaLocsConfig(config)
+		args["locFmt"] = locFormatConfig(config)
 	}
 
 	if numDocs > 0 {
@@ -346,7 +346,7 @@ func mergeTermFreqNormLocsByCopying(term []byte, postItr *PostingsIterator,
 
 func mergeTermFreqNormLocs(fieldsMap map[string]uint16, term []byte, postItr *PostingsIterator,
 	newDocNums []uint64, newRoaring *roaring.Bitmap,
-	tfEncoder *chunkedIntCoder, locEncoder *chunkedIntCoder, bufLoc []byte, deltaLocs bool) (
+	tfEncoder *chunkedIntCoder, locEncoder *chunkedIntCoder, bufLoc []byte, locFmt locFormat) (
 	lastDocNum uint64, lastFreq uint64, lastNorm uint64, bufLocOut []byte, err error) {
 	next, err := postItr.Next()
 	for next != nil && err == nil {
@@ -379,12 +379,13 @@ func mergeTermFreqNormLocs(fieldsMap map[string]uint16, term []byte, postItr *Po
 		}
 
 		if len(locs) > 0 {
-			bufLoc = bufLoc[:0]
-			st := newLocState()
+			var lw locRunWriter
+			lw.reset(locFmt, bufLoc[:0])
 			for _, loc := range locs {
-				bufLoc = appendLoc(bufLoc, &st, deltaLocs, uint64(fieldsMap[loc.Field()]-1),
+				lw.add(uint64(fieldsMap[loc.Field()]-1),
 					loc.Pos(), loc.Start(), loc.End(), loc.ArrayPositions())
 			}
+			bufLoc = lw.finish()
 			err = locEncoder.Add(hitNewDocNum, uint64(len(bufLoc)))
 			if err != nil {
 				return 0, 0, 0, nil, err

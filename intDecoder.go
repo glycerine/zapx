@@ -143,3 +143,15 @@ func (d *chunkedIntDecoder) Len() int {
 func (d *chunkedIntDecoder) remainingLen() int {
 	return len(d.curChunkBytes) - d.r.Len()
 }
+
+// takeBytes returns the next n bytes of the chunk and skips them, or nil
+// if there are fewer.
+func (d *chunkedIntDecoder) takeBytes(n int) []byte {
+	r := d.r
+	if n < 0 || r.C+n > len(r.S) {
+		return nil
+	}
+	b := r.S[r.C : r.C+n]
+	r.C += n
+	return b
+}
