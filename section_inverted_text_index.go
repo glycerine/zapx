@@ -511,6 +511,8 @@ func (io *invertedIndexOpaque) writeDicts(w *FileWriter) error {
 
 			locs := io.Locs[pid]
 			locOffset := 0
+			runs := io.Runs[pid]
+			runOffset := 0
 
 			var cardinality uint64
 			if postingsBS != nil {
@@ -546,9 +548,24 @@ func (io *invertedIndexOpaque) writeDicts(w *FileWriter) error {
 				if freqNorm.numLocs > 0 {
 					locBuf = locBuf[:0]
 					st := newLocState()
-					for _, loc := range locs[locOffset : locOffset+freqNorm.numLocs] {
+					docRuns := runs[runOffset : runOffset+int(freqNorm.numRuns)]
+					runOffset += int(freqNorm.numRuns)
+					numUnpacked := freqNorm.numLocs
+					for _, r := range docRuns {
+						numUnpacked -= r.n
+					}
+					for _, loc := range locs[locOffset : locOffset+numUnpacked] {
 						locBuf = appendLoc(locBuf, &st, io.deltaLocs, uint64(loc.fieldID),
 							loc.pos(), loc.start(), loc.end(), loc.arrayposs())
+					}
+					for _, r := range docRuns {
+						ap := r.ap
+						if len(ap) == 0 {
+							ap = nil
+						}
+						visitPacked(r.packed, r.n, func(pos, start, end uint64) {
+							locBuf = appendLoc(locBuf, &st, io.deltaLocs, uint64(r.fieldID), pos, start, end, ap)
+						})
 					}
 					err = locEncoder.Add(docNum, uint64(len(locBuf)))
 					if err != nil {
@@ -558,7 +575,7 @@ func (io *invertedIndexOpaque) writeDicts(w *FileWriter) error {
 					if err != nil {
 						return err
 					}
-					locOffset += freqNorm.numLocs
+					locOffset += numUnpacked
 				}
 
 				freqNormOffset++
@@ -709,16 +726,34 @@ func (io *invertedIndexOpaque) process(field index.Field, fieldID uint16, docNum
 			dict := io.Dicts[fid]
 			norm := math.Float32frombits(uint32(io.reusableFieldLens[fid]))
 
+			var packed []packedLocsField
+			if fid < len(io.reusableFieldPacked) {
+				packed = io.reusableFieldPacked[fid]
+			}
 			for term, tf := range tfs {
 				pid := dict[term] - 1
 				bs := io.Postings[pid]
 				bs.Add(uint32(docNum))
 
+				numLocs, numRuns := len(tf.Locations), int32(0)
+				for _, pf := range packed {
+					pf.VisitPackedLocations(term, func(field string, ap []uint64, n int, b []byte) {
+						locf := uint16(fid)
+						if field != "" {
+							locf = uint16(io.getOrDefineField(field))
+						}
+						io.Runs[pid] = append(io.Runs[pid], interimRun{packed: b, ap: ap, n: n, fieldID: locf})
+						numLocs += n
+						numRuns++
+					})
+				}
+
 				io.FreqNorms[pid] = append(io.FreqNorms[pid],
 					interimFreqNorm{
 						freq:    uint64(tf.Frequency()),
 						norm:    norm,
-						numLocs: len(tf.Locations),
+						numRuns: numRuns,
+						numLocs: numLocs,
 					})
 
 				if len(tf.Locations) > 0 {
@@ -740,9 +775,19 @@ func (io *invertedIndexOpaque) process(field index.Field, fieldID uint16, docNum
 			io.reusableFieldLens[i] = 0
 			io.reusableFieldTFs[i] = nil
 		}
+		for i := range io.reusableFieldPacked {
+			clear(io.reusableFieldPacked[i])
+			io.reusableFieldPacked[i] = io.reusableFieldPacked[i][:0]
+		}
 		return
 	}
 
+	if pf, ok := field.(packedLocsField); ok && pf.HasPackedLocations() {
+		for int(fieldID) >= len(io.reusableFieldPacked) {
+			io.reusableFieldPacked = append(io.reusableFieldPacked, nil)
+		}
+		io.reusableFieldPacked[fieldID] = append(io.reusableFieldPacked[fieldID], pf)
+	}
 	io.reusableFieldLens[fieldID] += field.AnalyzedLength()
 	existingFreqs := io.reusableFieldTFs[fieldID]
 	if existingFreqs != nil {
@@ -899,6 +944,12 @@ func (i *invertedIndexOpaque) realloc() {
 		i.Locs = make([][]interimLoc, numPostingsLists)
 	}
 
+	if cap(i.Runs) >= numPostingsLists {
+		i.Runs = i.Runs[:numPostingsLists]
+	} else {
+		i.Runs = make([][]interimRun, numPostingsLists)
+	}
+
 	if cap(i.locsBacking) >= totLocs {
 		i.locsBacking = i.locsBacking[:totLocs]
 	} else {
@@ -1015,6 +1066,9 @@ type invertedIndexOpaque struct {
 	Locs        [][]interimLoc
 	locsBacking []interimLoc
 
+	// postings id -> runs of packed locs, numRuns for each freq
+	Runs [][]interimRun
+
 	numTermsPerPostingsList []int // key is postings list id
 	numLocsPerPostingsList  []int // key is postings list id
 
@@ -1029,6 +1083,8 @@ type invertedIndexOpaque struct {
 	// reusable stuff for processing fields etc.
 	reusableFieldLens []int
 	reusableFieldTFs  []index.TokenFrequencies
+	// field id -> the doc's fields of that id whose locations are packed
+	reusableFieldPacked [][]packedLocsField
 
 	tmp0 []byte
 
@@ -1068,6 +1124,11 @@ func (io *invertedIndexOpaque) Reset() (err error) {
 	}
 	io.freqNormsBacking = io.freqNormsBacking[:0]
 	io.Locs = io.Locs[:0]
+	for i := range io.Runs {
+		clear(io.Runs[i])
+		io.Runs[i] = io.Runs[i][:0]
+	}
+	io.Runs = io.Runs[:0]
 	for i := range io.locsBacking {
 		io.locsBacking[i] = interimLoc{}
 	}

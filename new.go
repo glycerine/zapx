@@ -183,7 +183,44 @@ type interimStoredField struct {
 type interimFreqNorm struct {
 	freq    uint64
 	norm    float32
+	numRuns int32 // of numLocs, those in runs of packed locations
 	numLocs int
+}
+
+// packedLocsField is a field (bleve's TextField or CompositeField) that
+// may keep its term locations packed rather than in its TokenFreqs: then
+// VisitPackedLocations gives term's, as runs of n locations in field (""
+// for this field) with arrayPositions, each packed in turn as the zigzag
+// varint of its position less the previous one's, the zigzag varint of
+// its start less the previous one's (both from 0), and the uvarint of
+// its end less its start.
+type packedLocsField interface {
+	HasPackedLocations() bool
+	VisitPackedLocations(term string, fn func(field string, arrayPositions []uint64, n int, packed []byte))
+}
+
+// interimRun is a run of a term's packed locations in a doc.
+type interimRun struct {
+	packed  []byte
+	ap      []uint64
+	n       int
+	fieldID uint16
+}
+
+// visitPacked calls fn with the n locations packed in b.
+func visitPacked(b []byte, n int, fn func(pos, start, end uint64)) {
+	var pos, start int64
+	for range n {
+		dp, k := binary.Varint(b)
+		b = b[k:]
+		ds, k := binary.Varint(b)
+		b = b[k:]
+		l, k := binary.Uvarint(b)
+		b = b[k:]
+		pos += dp
+		start += ds
+		fn(uint64(pos), uint64(start), uint64(start)+l)
+	}
 }
 
 // interimLoc is a term location while a segment is built: the analyzed

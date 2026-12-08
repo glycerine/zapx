@@ -34,6 +34,12 @@ func (z *ZapPlugin) withFormat(config map[string]interface{}) map[string]interfa
 	return rv
 }
 
+// PackedLocations reports that segments built by z read packed term
+// locations: a field may give them (see packedLocsField) instead of
+// TokenLocations, which then saves most of the memory of a large field's
+// analysis.
+func (*ZapPlugin) PackedLocations() bool { return true }
+
 func (*ZapPlugin) Type() string {
 	return Type
 }
