@@ -15,8 +15,10 @@
 package zap
 
 import (
+	"bytes"
 	"encoding/binary"
 	"io"
+	"sync"
 
 	"github.com/RoaringBitmap/roaring/v2"
 	index "github.com/blevesearch/bleve_index_api"
@@ -26,10 +28,13 @@ import (
 // then writes out the roaring bitmap itself
 func writeRoaringWithLen(r *roaring.Bitmap, w io.Writer,
 	reuseBufVarint []byte) (int, error) {
-	buf, err := r.ToBytes()
-	if err != nil {
+	bb := roaringBufPool.Get().(*bytes.Buffer)
+	defer roaringBufPool.Put(bb)
+	bb.Reset()
+	if _, err := r.WriteTo(bb); err != nil {
 		return 0, err
 	}
+	buf := bb.Bytes()
 
 	var tw int
 
@@ -190,3 +195,7 @@ func writeUvarints(w io.Writer, vals ...uint64) (tw int, err error) {
 	}
 	return tw, err
 }
+
+// roaringBufPool: buffers bitmaps are serialized into on their way out,
+// rather than a new one for each (each term's postings).
+var roaringBufPool = sync.Pool{New: func() any { return new(bytes.Buffer) }}

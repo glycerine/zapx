@@ -549,7 +549,7 @@ func (io *invertedIndexOpaque) writeDicts(w *FileWriter) error {
 		for _, term := range terms { // terms are already sorted
 			pid := dict[term] - 1
 
-			postingsBS := io.Postings[pid]
+			postingsBS := io.postingsOf(pid)
 
 			freqNorms := io.FreqNorms[pid]
 			freqNormOffset := 0
@@ -570,7 +570,8 @@ func (io *invertedIndexOpaque) writeDicts(w *FileWriter) error {
 			tfEncoder.SetChunkSize(chunkSize, uint64(len(io.results)-1))
 			locEncoder.SetChunkSize(chunkSize, uint64(len(io.results)-1))
 
-			postingsItr := postingsBS.Iterator()
+			postingsItr := &io.postingsItr
+			postingsItr.Initialize(postingsBS)
 			for postingsItr.HasNext() {
 				docNum := uint64(postingsItr.Next())
 
@@ -776,22 +777,27 @@ func (io *invertedIndexOpaque) process(field index.Field, fieldID uint16, docNum
 			if fid < len(io.reusableFieldPacked) {
 				packed = io.reusableFieldPacked[fid]
 			}
+			var (
+				pid     uint64
+				numLocs int
+				numRuns int32
+			)
+			visit := func(field string, ap []uint64, n int, b []byte) {
+				locf := uint16(fid)
+				if field != "" {
+					locf = uint16(io.getOrDefineField(field))
+				}
+				io.Runs[pid] = append(io.Runs[pid], interimRun{packed: b, ap: ap, n: n, fieldID: locf})
+				numLocs += n
+				numRuns++
+			}
 			for term, tf := range tfs {
-				pid := dict[term] - 1
-				bs := io.Postings[pid]
-				bs.Add(uint32(docNum))
+				pid = dict[term] - 1
+				io.addPosting(pid, docNum)
 
-				numLocs, numRuns := len(tf.Locations), int32(0)
+				numLocs, numRuns = len(tf.Locations), 0
 				for _, pf := range packed {
-					pf.VisitPackedLocations(term, func(field string, ap []uint64, n int, b []byte) {
-						locf := uint16(fid)
-						if field != "" {
-							locf = uint16(io.getOrDefineField(field))
-						}
-						io.Runs[pid] = append(io.Runs[pid], interimRun{packed: b, ap: ap, n: n, fieldID: locf})
-						numLocs += n
-						numRuns++
-					})
+					pf.VisitPackedLocations(term, visit)
 				}
 
 				io.FreqNorms[pid] = append(io.FreqNorms[pid],
@@ -843,7 +849,7 @@ func (io *invertedIndexOpaque) process(field index.Field, fieldID uint16, docNum
 	}
 }
 
-func (i *invertedIndexOpaque) initDictsAndKeysFromFields() {
+func (i *invertedIndexOpaque) initDictsAndKeysFromFields(hints []int) {
 	numFields := len(i.FieldsInv)
 
 	// Resize or allocate Dicts
@@ -861,18 +867,22 @@ func (i *invertedIndexOpaque) initDictsAndKeysFromFields() {
 	}
 
 	for idx := 0; idx < numFields; idx++ {
+		h := 0
+		if idx < len(hints) {
+			h = hints[idx]
+		}
 		// --- Dicts ---
-		if i.Dicts[idx] == nil {
-			i.Dicts[idx] = make(map[string]uint64)
+		if i.Dicts[idx] == nil || h > 1024 {
+			i.Dicts[idx] = make(map[string]uint64, h)
 		} else {
 			clear(i.Dicts[idx])
 		}
 
 		// --- DictKeys ---
-		if i.DictKeys[idx] != nil {
+		if cap(i.DictKeys[idx]) < h {
+			i.DictKeys[idx] = make([]string, 0, h)
+		} else if i.DictKeys[idx] != nil {
 			i.DictKeys[idx] = i.DictKeys[idx][:0]
-		} else {
-			i.DictKeys[idx] = nil
 		}
 	}
 }
@@ -883,8 +893,32 @@ func (i *invertedIndexOpaque) realloc() {
 	var totTFs int
 	var totLocs int
 
+	// a lower bound of each field's distinct terms: the most any one doc
+	// has (all of them, for a segment of one doc), to size the term
+	// dictionaries for at once rather than grow them
+	var hints []int
+	hint := func(field index.Field) {
+		fieldID := i.getOrDefineField(field.Name())
+		for len(hints) <= fieldID {
+			hints = append(hints, 0)
+		}
+		hints[fieldID] = max(hints[fieldID], len(field.AnalyzedTokenFrequencies()))
+	}
+	for _, result := range i.results {
+		result.VisitComposite(func(field index.CompositeField) { hint(field) })
+		result.VisitFields(func(field index.Field) { hint(field) })
+	}
+
 	// initialize dicts and dict keys from fieldsMap
-	i.initDictsAndKeysFromFields()
+	i.initDictsAndKeysFromFields(hints)
+	sum := 0
+	for _, h := range hints {
+		sum += h
+	}
+	if cap(i.numTermsPerPostingsList) < sum {
+		i.numTermsPerPostingsList = make([]int, 0, sum)
+		i.numLocsPerPostingsList = make([]int, 0, sum)
+	}
 
 	visitField := func(field index.Field, docNum int) {
 		fieldID := uint16(i.getOrDefineField(field.Name()))
@@ -953,17 +987,19 @@ func (i *invertedIndexOpaque) realloc() {
 
 	numPostingsLists := pidNext
 
+	// bitmaps are made when a term has a second doc (process)
 	if cap(i.Postings) >= numPostingsLists {
 		i.Postings = i.Postings[:numPostingsLists]
 	} else {
 		postings := make([]*roaring.Bitmap, numPostingsLists)
 		copy(postings, i.Postings[:cap(i.Postings)])
-		for i := 0; i < numPostingsLists; i++ {
-			if postings[i] == nil {
-				postings[i] = roaring.New()
-			}
-		}
 		i.Postings = postings
+	}
+	if cap(i.firstDoc) >= numPostingsLists {
+		i.firstDoc = i.firstDoc[:numPostingsLists]
+		clear(i.firstDoc)
+	} else {
+		i.firstDoc = make([]uint32, numPostingsLists)
 	}
 
 	if cap(i.FreqNorms) >= numPostingsLists {
@@ -1101,8 +1137,13 @@ type invertedIndexOpaque struct {
 	//  field id -> bool
 	IncludeDocValues []bool
 
-	// postings id -> bitmap of docNums
+	// postings id -> bitmap of docNums; nil while the term has one doc,
+	// which firstDoc holds
 	Postings []*roaring.Bitmap
+	// postings id -> its first docNum + 1, while it has no bitmap
+	firstDoc []uint32
+	// scratchBS: the bitmap a term of one doc is written from
+	scratchBS *roaring.Bitmap
 
 	// postings id -> freq/norm's, one for each docNum in postings
 	FreqNorms        [][]interimFreqNorm
@@ -1134,6 +1175,8 @@ type invertedIndexOpaque struct {
 
 	tmp0 []byte
 
+	postingsItr roaring.IntIterator
+
 	fieldAddrs map[int]int
 
 	fieldsSame bool
@@ -1162,9 +1205,12 @@ func (io *invertedIndexOpaque) Reset() (err error) {
 	}
 	io.IncludeDocValues = io.IncludeDocValues[:0]
 	for _, idn := range io.Postings {
-		idn.Clear()
+		if idn != nil {
+			idn.Clear()
+		}
 	}
 	io.Postings = io.Postings[:0]
+	io.firstDoc = io.firstDoc[:0]
 	io.FreqNorms = io.FreqNorms[:0]
 	for i := range io.freqNormsBacking {
 		io.freqNormsBacking[i] = interimFreqNorm{}
@@ -1219,4 +1265,39 @@ func (i *invertedIndexOpaque) Set(key string, val interface{}) {
 	case "locFmt":
 		i.locFmt = val.(locFormat)
 	}
+}
+
+// addPosting adds docNum to the postings of pid: as its first doc, or to
+// its bitmap, made when it has a second.
+func (io *invertedIndexOpaque) addPosting(pid uint64, docNum uint32) {
+	if bs := io.Postings[pid]; bs != nil {
+		bs.Add(docNum)
+		return
+	}
+	switch f := io.firstDoc[pid]; f {
+	case 0:
+		io.firstDoc[pid] = docNum + 1
+	case docNum + 1:
+	default:
+		bs := roaring.New()
+		bs.Add(f - 1)
+		bs.Add(docNum)
+		io.Postings[pid] = bs
+	}
+}
+
+// postingsOf is the bitmap of pid's docs: its own, or, while it has one
+// doc, scratchBS holding it (until the next call).
+func (io *invertedIndexOpaque) postingsOf(pid uint64) *roaring.Bitmap {
+	if bs := io.Postings[pid]; bs != nil {
+		return bs
+	}
+	if io.scratchBS == nil {
+		io.scratchBS = roaring.New()
+	}
+	io.scratchBS.Clear()
+	if f := io.firstDoc[pid]; f != 0 {
+		io.scratchBS.Add(f - 1)
+	}
+	return io.scratchBS
 }
