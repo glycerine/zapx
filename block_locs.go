@@ -60,24 +60,26 @@ func formatOfVersion(v uint32) (locFormat, bool) {
 
 // The block format of one run of locations:
 //
-// The run is groups of consecutive locations sharing a field and array
-// positions. A group opens with uvarint(field<<2 | more<<1 | hasAP),
-// then, if hasAP, uvarint(len(ap)) and the array positions; then its
-// first location as zigzag uvarints of its position, start and length
-// less the previous location's (of the run; zero before the first).
-// If more is set, blocks follow, each uvarint(c) then c locations, until
-// a block of fewer than blockLocs (possibly none).
+// The run is groups of locations sharing a field and array positions,
+// each complete in itself. A group opens with uvarint(field<<2 | more<<1
+// | hasAP), then, if hasAP, uvarint(len(ap)) and the array positions;
+// then its body. The body is its first location as zigzag uvarints of
+// its position, start and length; then, if more is set, blocks, each
+// uvarint(c<<1 | packed) then c locations, until a block of fewer than
+// blockLocs (possibly none).
 //
-// A block of fewer than minPackedBlock locations is zigzag uvarints of
-// each one's position and start less the previous location's, and its
-// length less the previous length. A larger one is frame-of-reference
-// bit-packed: the start of a location is predicted from its position
-// step times w/4, w being the block's median of 4*start step / position
-// step; zigzag(w), zigzag(min position step), zigzag(min start
-// residual), zigzag(min length), then uvarint(widths: position | start
-// <<7 | length<<14), then for each location the three, less their
-// minimums, in that many bits, little-endian, padded to a byte at the
-// block's end.
+// An unpacked block is, for each location, zigzag uvarints of its
+// position and start less the previous location's, and its length less
+// the previous length. A packed one is frame-of-reference bit-packed:
+// the start of a location is predicted from its position step times
+// w/4, w being the block's median of 4*start step / position step;
+// zigzag(w), zigzag(min position step), zigzag(min start residual),
+// zigzag(min length), then uvarint(widths: position | start<<7 | length
+// <<14), then for each location the three, less their minimums, in that
+// many bits, little-endian, padded to a byte at the block's end.
+//
+// bleve's analysis keeps a term's packed locations as a body whose last
+// block, fewer than blockLocs, has no header yet (appendPackedGroup).
 const (
 	blockLocs      = 32
 	minPackedBlock = 8
@@ -99,7 +101,6 @@ type locRunWriter struct {
 	first                       [3]int64 // the group's first location, until opened
 	n                           int
 	dp, ds, ln                  [blockLocs]int64
-	lastPos, lastStart          int64
 
 	// counting: keep only the count of the bytes (counted), not them
 	counting bool
@@ -120,7 +121,6 @@ func (w *locRunWriter) size() int { return w.counted + len(w.buf) }
 // reset starts a run of format f, appending to buf.
 func (w *locRunWriter) reset(f locFormat, buf []byte) {
 	w.f, w.buf, w.st = f, buf, newLocState()
-	w.prevPos, w.prevStart, w.prevLen = 0, 0, 0
 	w.inGroup, w.opened, w.n = false, false, 0
 }
 
@@ -136,19 +136,34 @@ func (w *locRunWriter) add(field, pos, start, end uint64, ap []uint64) {
 		w.inGroup, w.opened, w.field = true, false, field
 		w.ap = append(w.ap[:0], ap...)
 		w.first = [3]int64{p, s, l}
-		w.lastPos, w.lastStart = p, s
+		w.prevPos, w.prevStart, w.prevLen = p, s, l
 		return
 	}
 	if !w.opened {
 		w.openGroup(true)
 	}
-	w.dp[w.n], w.ds[w.n], w.ln[w.n] = p-w.lastPos, s-w.lastStart, l
-	w.lastPos, w.lastStart = p, s
+	w.dp[w.n], w.ds[w.n], w.ln[w.n] = p-w.prevPos, s-w.prevStart, l
+	w.prevPos, w.prevStart = p, s
 	w.n++
 	if w.n == blockLocs {
 		w.flushBlock()
 		w.spill()
 	}
+}
+
+// addPacked appends a group whose body bleve's analysis packed
+// (appendPackedGroup) to the run.
+func (w *locRunWriter) addPacked(field uint64, ap []uint64, n int, body []byte) error {
+	if w.f != locsBlock {
+		return visitGroupBody(body, n, func(pos, start, end uint64) {
+			w.add(field, pos, start, end, ap)
+		})
+	}
+	w.endGroup()
+	var err error
+	w.buf, err = appendPackedGroup(w.buf, field, ap, n, body)
+	w.spill()
+	return err
 }
 
 // finish ends the run and returns its bytes.
@@ -171,30 +186,30 @@ func sameAP(a, b []uint64) bool {
 	return true
 }
 
-func (w *locRunWriter) uv(v uint64) { w.buf = binary.AppendUvarint(w.buf, v) }
-func (w *locRunWriter) zz(v int64)  { w.buf = binary.AppendUvarint(w.buf, zigzag(v)) }
-
-// openGroup writes the group's header and first location.
-func (w *locRunWriter) openGroup(more bool) {
-	h := w.field << 2
+func appendGroupHeader(buf []byte, field uint64, more bool, ap []uint64) []byte {
+	h := field << 2
 	if more {
 		h |= 2
 	}
-	if len(w.ap) > 0 {
+	if len(ap) > 0 {
 		h |= 1
 	}
-	w.uv(h)
-	if len(w.ap) > 0 {
-		w.uv(uint64(len(w.ap)))
-		for _, a := range w.ap {
-			w.uv(a)
+	buf = binary.AppendUvarint(buf, h)
+	if len(ap) > 0 {
+		buf = binary.AppendUvarint(buf, uint64(len(ap)))
+		for _, a := range ap {
+			buf = binary.AppendUvarint(buf, a)
 		}
 	}
-	p, s, l := w.first[0], w.first[1], w.first[2]
-	w.zz(p - w.prevPos)
-	w.zz(s - w.prevStart)
-	w.zz(l - w.prevLen)
-	w.prevPos, w.prevStart, w.prevLen = p, s, l
+	return buf
+}
+
+// openGroup writes the group's header and first location.
+func (w *locRunWriter) openGroup(more bool) {
+	w.buf = appendGroupHeader(w.buf, w.field, more, w.ap)
+	for _, v := range w.first {
+		w.buf = binary.AppendUvarint(w.buf, zigzag(v))
+	}
 	w.opened = true
 }
 
@@ -213,22 +228,42 @@ func (w *locRunWriter) endGroup() {
 func (w *locRunWriter) flushBlock() {
 	c := w.n
 	w.n = 0
-	w.uv(uint64(c))
+	w.buf = AppendLocBlock(w.buf, w.dp[:c], w.ds[:c], w.ln[:c], w.lenBefore(c), c >= minPackedBlock)
+}
+
+// lenBefore: the length of the location before the block of c being
+// flushed (the block's lengths are absolute).
+func (w *locRunWriter) lenBefore(c int) int64 {
+	pl := w.prevLen
+	w.prevLen = w.ln[max(c-1, 0)]
 	if c == 0 {
-		return
+		w.prevLen = pl
 	}
-	dp, ds, ln := w.dp[:c], w.ds[:c], w.ln[:c]
-	w.prevPos, w.prevStart = w.lastPos, w.lastStart
-	if c < minPackedBlock {
-		pl := w.prevLen
+	return pl
+}
+
+// AppendLocBlock appends a block of c = len(dp) locations: their position
+// and start steps and lengths, prevLen being the length of the location
+// before them; packed or not.
+func AppendLocBlock(buf []byte, dp, ds, ln []int64, prevLen int64, packed bool) []byte {
+	c := len(dp)
+	h := uint64(c) << 1
+	if packed && c > 0 {
+		h |= 1
+	}
+	buf = binary.AppendUvarint(buf, h)
+	if c == 0 {
+		return buf
+	}
+	if h&1 == 0 {
+		pl := prevLen
 		for i := range dp {
-			w.zz(dp[i])
-			w.zz(ds[i])
-			w.zz(ln[i] - pl)
+			buf = binary.AppendUvarint(buf, zigzag(dp[i]))
+			buf = binary.AppendUvarint(buf, zigzag(ds[i]))
+			buf = binary.AppendUvarint(buf, zigzag(ln[i]-pl))
 			pl = ln[i]
 		}
-		w.prevLen = pl
-		return
+		return buf
 	}
 	wq := blockWidth(dp, ds)
 	var res [blockLocs]int64
@@ -247,20 +282,17 @@ func (w *locRunWriter) flushBlock() {
 		maxL = max(maxL, uint64(ln[i]-minL))
 	}
 	bp, br, bl := uint(bits.Len64(maxP)), uint(bits.Len64(maxR)), uint(bits.Len64(maxL))
-	w.zz(wq)
-	w.zz(minP)
-	w.zz(minR)
-	w.zz(minL)
-	w.uv(uint64(bp) | uint64(br)<<7 | uint64(bl)<<14)
-	var bw bitWriter
-	bw.buf = w.buf
+	for _, v := range [4]int64{wq, minP, minR, minL} {
+		buf = binary.AppendUvarint(buf, zigzag(v))
+	}
+	buf = binary.AppendUvarint(buf, uint64(bp)|uint64(br)<<7|uint64(bl)<<14)
+	bw := bitWriter{buf: buf}
 	for i := range dp {
 		bw.put(uint64(dp[i]-minP), bp)
 		bw.put(uint64(res[i]-minR), br)
 		bw.put(uint64(ln[i]-minL), bl)
 	}
-	w.buf = bw.done()
-	w.prevLen = ln[c-1]
+	return bw.done()
 }
 
 // blockWidth is the median, over the locations whose position steps up,
@@ -355,36 +387,135 @@ func (r *bitReader) get(width uint) (uint64, error) {
 	return v, nil
 }
 
+// blockReader reads a group body.
+type blockReader struct {
+	b                  []byte
+	p                  int
+	pos, start, length int64
+}
+
+func (r *blockReader) uv() (uint64, error) {
+	if r.p >= len(r.b) {
+		return 0, fmt.Errorf("block locations: %d bytes run out", len(r.b))
+	}
+	v, k := binary.Uvarint(r.b[r.p:])
+	if k <= 0 {
+		return 0, fmt.Errorf("block locations: bad uvarint at %d of %d", r.p, len(r.b))
+	}
+	r.p += k
+	return v, nil
+}
+
+func (r *blockReader) zz() (int64, error) {
+	v, err := r.uv()
+	return unzigzag(v), err
+}
+
+// first reads a body's first location.
+func (r *blockReader) first(fn func(pos, start, end uint64)) error {
+	var d [3]int64
+	var err error
+	for k := range d {
+		if d[k], err = r.zz(); err != nil {
+			return err
+		}
+	}
+	r.pos, r.start, r.length = d[0], d[1], d[2]
+	fn(uint64(r.pos), uint64(r.start), uint64(r.start+r.length))
+	return nil
+}
+
+// block reads c locations, packed or not (the block's header read).
+func (r *blockReader) block(c int, packed bool, fn func(pos, start, end uint64)) error {
+	if !packed {
+		var d [3]int64
+		var err error
+		for range c {
+			for k := range d {
+				if d[k], err = r.zz(); err != nil {
+					return err
+				}
+			}
+			r.pos, r.start, r.length = r.pos+d[0], r.start+d[1], r.length+d[2]
+			fn(uint64(r.pos), uint64(r.start), uint64(r.start+r.length))
+		}
+		return nil
+	}
+	var hd [4]int64
+	var err error
+	for k := range hd {
+		if hd[k], err = r.zz(); err != nil {
+			return err
+		}
+	}
+	wq, minP, minR, minL := hd[0], hd[1], hd[2], hd[3]
+	widths, err := r.uv()
+	if err != nil {
+		return err
+	}
+	bp, br, bl := uint(widths&127), uint(widths>>7&127), uint(widths>>14&127)
+	if bp > 64 || br > 64 || bl > 64 {
+		return fmt.Errorf("block locations: widths %d %d %d", bp, br, bl)
+	}
+	br2 := bitReader{b: r.b, p: r.p}
+	for range c {
+		vp, err := br2.get(bp)
+		if err != nil {
+			return err
+		}
+		vr, err := br2.get(br)
+		if err != nil {
+			return err
+		}
+		vl, err := br2.get(bl)
+		if err != nil {
+			return err
+		}
+		dp := int64(vp) + minP
+		r.pos += dp
+		r.start += int64(vr) + minR + predStart(dp, wq)
+		r.length = int64(vl) + minL
+		fn(uint64(r.pos), uint64(r.start), uint64(r.start+r.length))
+	}
+	r.p = br2.p
+	return nil
+}
+
+// blocks reads a body's blocks, each with its header, through the last
+// (fewer than blockLocs).
+func (r *blockReader) blocks(fn func(pos, start, end uint64)) error {
+	for {
+		h, err := r.uv()
+		if err != nil {
+			return err
+		}
+		c := int(h >> 1)
+		if h>>1 > blockLocs {
+			return fmt.Errorf("block locations: block of %d", h>>1)
+		}
+		if err := r.block(c, h&1 == 1, fn); err != nil {
+			return err
+		}
+		if c < blockLocs {
+			return nil
+		}
+	}
+}
+
 // decodeBlockRun calls fn with each location of a run in the block
 // format (locRunWriter), in order. ap is reused between calls.
 func decodeBlockRun(b []byte, fn func(field, pos, start, end uint64, ap []uint64)) error {
-	p := 0
-	uv := func() (uint64, error) {
-		v, k := binary.Uvarint(b[p:])
-		if k <= 0 {
-			return 0, fmt.Errorf("block locations: bad uvarint at %d of %d", p, len(b))
-		}
-		p += k
-		return v, nil
-	}
-	zz := func() (int64, error) {
-		v, err := uv()
-		return unzigzag(v), err
-	}
-	var prevPos, prevStart, prevLen int64
+	r := blockReader{b: b}
 	var ap []uint64
-	emit := func(field uint64) {
-		fn(field, uint64(prevPos), uint64(prevStart), uint64(prevStart+prevLen), ap)
-	}
-	for p < len(b) {
-		h, err := uv()
+	for r.p < len(b) {
+		h, err := r.uv()
 		if err != nil {
 			return err
 		}
 		field := h >> 2
 		ap = ap[:0]
 		if h&1 == 1 {
-			n, err := uv()
+			n, err := r.uv()
 			if err != nil {
 				return err
 			}
@@ -392,84 +523,106 @@ func decodeBlockRun(b []byte, fn func(field, pos, start, end uint64, ap []uint64
 				return fmt.Errorf("block locations: %d array positions", n)
 			}
 			for range n {
-				a, err := uv()
+				a, err := r.uv()
 				if err != nil {
 					return err
 				}
 				ap = append(ap, a)
 			}
 		}
-		var d [3]int64
-		for k := range d {
-			if d[k], err = zz(); err != nil {
-				return err
-			}
+		emit := func(pos, start, end uint64) { fn(field, pos, start, end, ap) }
+		if err := r.first(emit); err != nil {
+			return err
 		}
-		prevPos, prevStart, prevLen = prevPos+d[0], prevStart+d[1], prevLen+d[2]
-		emit(field)
 		if h&2 == 0 {
 			continue
 		}
-		for {
-			c, err := uv()
-			if err != nil {
-				return err
-			}
-			if c > blockLocs {
-				return fmt.Errorf("block locations: block of %d", c)
-			}
-			if c < minPackedBlock {
-				for range c {
-					for k := range d {
-						if d[k], err = zz(); err != nil {
-							return err
-						}
-					}
-					prevPos, prevStart, prevLen = prevPos+d[0], prevStart+d[1], prevLen+d[2]
-					emit(field)
-				}
-			} else {
-				var hd [4]int64
-				for k := range hd {
-					if hd[k], err = zz(); err != nil {
-						return err
-					}
-				}
-				wq, minP, minR, minL := hd[0], hd[1], hd[2], hd[3]
-				widths, err := uv()
-				if err != nil {
-					return err
-				}
-				bp, br, bl := uint(widths&127), uint(widths>>7&127), uint(widths>>14&127)
-				if bp > 64 || br > 64 || bl > 64 {
-					return fmt.Errorf("block locations: widths %d %d %d", bp, br, bl)
-				}
-				r := bitReader{b: b, p: p}
-				for range c {
-					vp, err := r.get(bp)
-					if err != nil {
-						return err
-					}
-					vr, err := r.get(br)
-					if err != nil {
-						return err
-					}
-					vl, err := r.get(bl)
-					if err != nil {
-						return err
-					}
-					dp := int64(vp) + minP
-					prevPos += dp
-					prevStart += int64(vr) + minR + predStart(dp, wq)
-					prevLen = int64(vl) + minL
-					emit(field)
-				}
-				p = r.p
-			}
-			if c < blockLocs {
-				break
-			}
+		if err := r.blocks(emit); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// visitGroupBody calls fn with each of the n locations of a body as
+// bleve's analysis keeps it: full blocks with their headers, the last
+// (fewer than blockLocs) unpacked and without one.
+func visitGroupBody(b []byte, n int, fn func(pos, start, end uint64)) error {
+	if n == 0 {
+		return nil
+	}
+	r := blockReader{b: b}
+	if err := r.first(fn); err != nil {
+		return err
+	}
+	for range (n - 1) / blockLocs {
+		h, err := r.uv()
+		if err != nil {
+			return err
+		}
+		if h>>1 != blockLocs {
+			return fmt.Errorf("block locations: a full block of %d", h>>1)
+		}
+		if err := r.block(blockLocs, h&1 == 1, fn); err != nil {
+			return err
+		}
+	}
+	return r.block((n-1)%blockLocs, false, fn)
+}
+
+// bodyTail is where the headerless last block of a body of n locations
+// begins.
+func bodyTail(b []byte, n int) (int, error) {
+	r := blockReader{b: b}
+	if err := r.first(func(_, _, _ uint64) {}); err != nil {
+		return 0, err
+	}
+	for range (n - 1) / blockLocs {
+		h, err := r.uv()
+		if err != nil {
+			return 0, err
+		}
+		if h&1 == 0 {
+			if err := r.block(int(h>>1), false, func(_, _, _ uint64) {}); err != nil {
+				return 0, err
+			}
+			continue
+		}
+		// skip a packed block by its widths
+		for range 4 {
+			if _, err := r.uv(); err != nil {
+				return 0, err
+			}
+		}
+		widths, err := r.uv()
+		if err != nil {
+			return 0, err
+		}
+		nbits := (widths&127 + widths>>7&127 + widths>>14&127) * uint64(h>>1)
+		r.p += int((nbits + 7) / 8)
+		if r.p > len(b) {
+			return 0, fmt.Errorf("block locations: packed block past the body")
+		}
+	}
+	return r.p, nil
+}
+
+// appendPackedGroup appends a group of field and ap whose body of n
+// locations is as bleve's analysis keeps it (visitGroupBody): the body
+// as it is, but for the header its last block lacks.
+func appendPackedGroup(buf []byte, field uint64, ap []uint64, n int, body []byte) ([]byte, error) {
+	if n == 0 {
+		return buf, nil
+	}
+	buf = appendGroupHeader(buf, field, n > 1, ap)
+	if n == 1 {
+		return append(buf, body...), nil
+	}
+	t, err := bodyTail(body, n)
+	if err != nil {
+		return buf, err
+	}
+	buf = append(buf, body[:t]...)
+	buf = binary.AppendUvarint(buf, uint64((n-1)%blockLocs)<<1)
+	return append(buf, body[t:]...), nil
 }

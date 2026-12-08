@@ -207,20 +207,10 @@ type interimRun struct {
 	fieldID uint16
 }
 
-// visitPacked calls fn with the n locations packed in b.
-func visitPacked(b []byte, n int, fn func(pos, start, end uint64)) {
-	var pos, start int64
-	for range n {
-		dp, k := binary.Varint(b)
-		b = b[k:]
-		ds, k := binary.Varint(b)
-		b = b[k:]
-		l, k := binary.Uvarint(b)
-		b = b[k:]
-		pos += dp
-		start += ds
-		fn(uint64(pos), uint64(start), uint64(start)+l)
-	}
+// visitPacked calls fn with the n locations packed in b: a group body
+// as bleve's analysis keeps it (visitGroupBody).
+func visitPacked(b []byte, n int, fn func(pos, start, end uint64)) error {
+	return visitGroupBody(b, n, fn)
 }
 
 // interimLoc is a term location while a segment is built: the analyzed

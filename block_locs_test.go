@@ -1,6 +1,7 @@
 package zap
 
 import (
+	"encoding/binary"
 	"math"
 	"math/rand"
 	"path/filepath"
@@ -147,6 +148,94 @@ func TestBlockLocsFormat(t *testing.T) {
 	} {
 		if d := compareSegments(want, got); d != "" {
 			t.Fatalf("%s: merged segments differ: %s", name, d)
+		}
+	}
+}
+
+// packTestBody packs locs as bleve's analysis keeps a term's locations:
+// the first, full blocks with headers (packed), the rest unpacked and
+// without a header.
+func packTestBody(locs []testLoc) []byte {
+	var b []byte
+	l0 := locs[0]
+	for _, v := range []int64{int64(l0.pos), int64(l0.start), int64(l0.end - l0.start)} {
+		b = binary.AppendUvarint(b, zigzag(v))
+	}
+	prev := l0
+	prevLen := int64(l0.end - l0.start)
+	rest := locs[1:]
+	for len(rest) >= blockLocs {
+		var dp, ds, ln []int64
+		for _, l := range rest[:blockLocs] {
+			dp = append(dp, int64(l.pos-prev.pos))
+			ds = append(ds, int64(l.start-prev.start))
+			ln = append(ln, int64(l.end-l.start))
+			prev = l
+		}
+		b = AppendLocBlock(b, dp, ds, ln, prevLen, true)
+		prevLen = ln[len(ln)-1]
+		rest = rest[blockLocs:]
+	}
+	for _, l := range rest {
+		b = binary.AppendUvarint(b, zigzag(int64(l.pos-prev.pos)))
+		b = binary.AppendUvarint(b, zigzag(int64(l.start-prev.start)))
+		b = binary.AppendUvarint(b, zigzag(int64(l.end-l.start)-prevLen))
+		prevLen = int64(l.end - l.start)
+		prev = l
+	}
+	return b
+}
+
+// A body packed by bleve's analysis is written into a run as it is
+// (addPacked), after and before other groups, and reads back exactly;
+// visitGroupBody reads it as it is.
+func TestBlockLocsPackedGroups(t *testing.T) {
+	r := rand.New(rand.NewSource(2))
+	for _, n := range []int{1, 2, 31, 32, 33, 34, 64, 65, 66, 200} {
+		var body []testLoc
+		var pos, start uint64
+		for range n {
+			pos += 1 + uint64(r.Intn(30))
+			start += 2 + uint64(r.Intn(200))
+			body = append(body, testLoc{field: 2, pos: pos, start: start, end: start + uint64(r.Intn(9))})
+		}
+		packed := packTestBody(body)
+		var got []testLoc
+		if err := visitGroupBody(packed, n, func(pos, start, end uint64) {
+			got = append(got, testLoc{2, pos, start, end, nil})
+		}); err != nil || !reflect.DeepEqual(got, body) {
+			t.Fatalf("n %d: visitGroupBody: %v", n, err)
+		}
+		before := testLoc{field: 1, pos: 7, start: 40, end: 44}
+		after := testLoc{field: 3, pos: 2, start: 5, end: 9, ap: []uint64{4}}
+		for _, f := range []locFormat{locsBlock, locsDelta, locsPlain} {
+			var w locRunWriter
+			w.reset(f, nil)
+			w.add(before.field, before.pos, before.start, before.end, nil)
+			if err := w.addPacked(2, nil, n, packed); err != nil {
+				t.Fatal(err)
+			}
+			w.add(after.field, after.pos, after.start, after.end, after.ap)
+			b := w.finish()
+			want := append(append([]testLoc{before}, body...), after)
+			var got []testLoc
+			if f == locsBlock {
+				err := decodeBlockRun(b, func(field, pos, start, end uint64, ap []uint64) {
+					var c []uint64
+					if len(ap) > 0 {
+						c = append(c, ap...)
+					}
+					got = append(got, testLoc{field, pos, start, end, c})
+				})
+				if err != nil {
+					t.Fatalf("n %d: %v", n, err)
+				}
+				if !reflect.DeepEqual(got, want) {
+					t.Fatalf("n %d: decoded run differs", n)
+				}
+			} else if len(b) == 0 {
+				t.Fatalf("format %d wrote nothing", f)
+			}
 		}
 	}
 }

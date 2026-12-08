@@ -469,17 +469,11 @@ func (io *invertedIndexOpaque) writeEstimate() int {
 	n := 0
 	if io.locFmt == locsBlock {
 		// block-packed runs take what the text makes them: count it
-		var lw locRunWriter
-		lw.counting = true
+		// a packed run is written as it is, with a group header and
+		// its last block's
 		for _, runs := range io.Runs {
 			for _, r := range runs {
-				lw.reset(locsBlock, lw.buf[:0])
-				visitPacked(r.packed, r.n, func(pos, start, end uint64) {
-					lw.add(uint64(r.fieldID), pos, start, end, r.ap)
-				})
-				lw.finish()
-				n += lw.size() + 2
-				lw.counted = 0
+				n += len(r.packed) + 4 + 2*len(r.ap)
 			}
 		}
 	} else {
@@ -614,9 +608,9 @@ func (io *invertedIndexOpaque) writeDicts(w *FileWriter) error {
 						if len(ap) == 0 {
 							ap = nil
 						}
-						visitPacked(r.packed, r.n, func(pos, start, end uint64) {
-							lw.add(uint64(r.fieldID), pos, start, end, ap)
-						})
+						if err := lw.addPacked(uint64(r.fieldID), ap, r.n, r.packed); err != nil {
+							return err
+						}
 					}
 					locBuf = lw.finish()
 					err = locEncoder.Add(docNum, uint64(len(locBuf)))
