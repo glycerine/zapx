@@ -93,13 +93,13 @@ type locRunWriter struct {
 
 	// locsBlock
 	prevPos, prevStart, prevLen int64
-	inGroup, opened              bool // a group is begun; its header written
-	field                        uint64
-	ap                           []uint64
-	first                        [3]int64 // the group's first location, until opened
-	n                            int
-	dp, ds, ln                   [blockLocs]int64
-	lastPos, lastStart           int64
+	inGroup, opened             bool // a group is begun; its header written
+	field                       uint64
+	ap                          []uint64
+	first                       [3]int64 // the group's first location, until opened
+	n                           int
+	dp, ds, ln                  [blockLocs]int64
+	lastPos, lastStart          int64
 }
 
 // reset starts a run of format f, appending to buf.
