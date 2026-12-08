@@ -20,7 +20,7 @@ import (
 	"math"
 
 	"github.com/RoaringBitmap/roaring/v2"
-	"github.com/blevesearch/vellum"
+	"github.com/glycerine/vellum"
 	zap "github.com/glycerine/zapx/v17"
 	"github.com/spf13/cobra"
 )

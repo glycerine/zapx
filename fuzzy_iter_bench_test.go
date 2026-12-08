@@ -20,7 +20,7 @@ import (
 
 	index "github.com/blevesearch/bleve_index_api"
 	segment "github.com/blevesearch/scorch_segment_api/v2"
-	"github.com/blevesearch/vellum/levenshtein"
+	"github.com/glycerine/vellum/levenshtein"
 )
 
 // buildBenchFuzzySegment builds an in-memory segment whose "desc" field has

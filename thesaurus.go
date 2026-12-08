@@ -21,7 +21,7 @@ import (
 	"github.com/RoaringBitmap/roaring/v2"
 	index "github.com/blevesearch/bleve_index_api"
 	segment "github.com/blevesearch/scorch_segment_api/v2"
-	"github.com/blevesearch/vellum"
+	"github.com/glycerine/vellum"
 )
 
 // Thesaurus is the zap representation of a Thesaurus

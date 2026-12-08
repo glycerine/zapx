@@ -10,11 +10,11 @@ github.com/blevesearch/mmap-go v1.2.0 h1:l33nNKPFcBjJUMwem6sAYJPUzhUCABoK9FxZDGi
 github.com/blevesearch/mmap-go v1.2.0/go.mod h1:Vd6+20GBhEdwJnU1Xohgt88XCD/CTWcqbCNxkZpyBo0=
 github.com/blevesearch/scorch_segment_api/v2 v2.4.12-0.20261202071321-6c0547cf8eeb h1:8Ny0YRqokb/Qdm/lNx0MZRPe8k/3tyxbzhU/tv7IqHM=
 github.com/blevesearch/scorch_segment_api/v2 v2.4.12-0.20261202071321-6c0547cf8eeb/go.mod h1:OHLLgtco0DySTL1uVESnmObFqn64MRX3aCKNQtXPi9M=
-github.com/blevesearch/vellum v1.2.1 h1:PYryJDqBHjLM6n3YindZSQcrseaMs8QpcsrrAOpwwj8=
-github.com/blevesearch/vellum v1.2.1/go.mod h1:uEcfBJz7mAOf0Kvq6qoEKQQkLODBF46SINYNkZNae4k=
 github.com/cpuguy83/go-md2man/v2 v2.0.6/go.mod h1:oOW0eioCTA6cOiMLiUPZOpcVxMig6NIQQ7OS05n1F4g=
 github.com/davecgh/go-spew v1.1.1 h1:vj9j/u1bqnvCEfJOwUhtlOARqs3+rkHYY13jYWTU97c=
 github.com/davecgh/go-spew v1.1.1/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
+github.com/glycerine/vellum v1.2.1-jea-01 h1:buUXpUVuJ1MfdikcKgUT2KEJaBqYJLOb5ndw6b3szMA=
+github.com/glycerine/vellum v1.2.1-jea-01/go.mod h1:puMovDG+qurHH9N4q57csuIMxLnQd65HI/UMK03ZzCQ=
 github.com/golang/snappy v1.0.0 h1:Oy607GVXHs7RtbggtPBnr2RmDArIsAefDwvrdWvRhGs=
 github.com/golang/snappy v1.0.0/go.mod h1:/XxbfmMg8lxefKM7IXC3fBNl/7bRcc72aCRzEWrmP2Q=
 github.com/google/uuid v1.6.0 h1:NIvaJDMOsjHA8n1jAhLSgzrAzy1Hgr+hNrb57e+94F0=

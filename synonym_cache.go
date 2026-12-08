@@ -19,7 +19,7 @@ import (
 	"fmt"
 	"sync"
 
-	"github.com/blevesearch/vellum"
+	"github.com/glycerine/vellum"
 )
 
 func newSynonymIndexCache() *synonymIndexCache {

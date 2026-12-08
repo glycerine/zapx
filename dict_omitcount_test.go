@@ -16,7 +16,7 @@ package zap
 import (
 	"testing"
 
-	"github.com/blevesearch/vellum/levenshtein"
+	"github.com/glycerine/vellum/levenshtein"
 )
 
 // TestAutomatonIteratorOmitCountSemantics asserts that the count-omitting

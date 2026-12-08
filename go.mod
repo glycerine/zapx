@@ -8,13 +8,13 @@ require (
 	github.com/blevesearch/go-faiss v1.1.5
 	github.com/blevesearch/mmap-go v1.2.0
 	github.com/blevesearch/scorch_segment_api/v2 v2.4.12-0.20261202071321-6c0547cf8eeb
-	github.com/blevesearch/vellum v1.2.1
 	github.com/golang/snappy v1.0.0
 	github.com/spf13/cobra v1.10.2
 )
 
 require (
 	github.com/bits-and-blooms/bitset v1.24.2 // indirect
+	github.com/glycerine/vellum v1.2.1-jea-01
 	github.com/inconshreveable/mousetrap v1.1.0 // indirect
 	github.com/mschoch/smat v0.2.0 // indirect
 	github.com/spf13/pflag v1.0.9 // indirect

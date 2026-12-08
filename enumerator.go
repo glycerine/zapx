@@ -17,7 +17,7 @@ package zap
 import (
 	"bytes"
 
-	"github.com/blevesearch/vellum"
+	"github.com/glycerine/vellum"
 )
 
 // enumerator provides an ordered traversal of multiple vellum

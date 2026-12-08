@@ -25,7 +25,7 @@ import (
 	"github.com/RoaringBitmap/roaring/v2/roaring64"
 	index "github.com/blevesearch/bleve_index_api"
 	seg "github.com/blevesearch/scorch_segment_api/v2"
-	"github.com/blevesearch/vellum"
+	"github.com/glycerine/vellum"
 )
 
 func init() {

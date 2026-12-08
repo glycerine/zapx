@@ -20,7 +20,7 @@ import (
 	"fmt"
 
 	"github.com/RoaringBitmap/roaring/v2/roaring64"
-	"github.com/blevesearch/vellum"
+	"github.com/glycerine/vellum"
 	"github.com/spf13/cobra"
 )
 

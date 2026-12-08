@@ -20,7 +20,7 @@ import (
 	"github.com/RoaringBitmap/roaring/v2"
 	index "github.com/blevesearch/bleve_index_api"
 	segment "github.com/blevesearch/scorch_segment_api/v2"
-	"github.com/blevesearch/vellum"
+	"github.com/glycerine/vellum"
 )
 
 // Dictionary is the zap representation of the term dictionary

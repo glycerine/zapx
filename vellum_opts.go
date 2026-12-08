@@ -14,7 +14,7 @@
 
 package zap
 
-import "github.com/blevesearch/vellum"
+import "github.com/glycerine/vellum"
 
 // vellumBuilderOpts is used for every FST zap builds (term dictionaries and
 // synonym thesauri). Suffix sharing is turned off (RegistryTableSize 0) to
