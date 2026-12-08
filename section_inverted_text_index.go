@@ -973,8 +973,8 @@ func (i *invertedIndexOpaque) realloc() {
 		sum += h
 	}
 	if cap(i.numTermsPerPostingsList) < sum {
-		i.numTermsPerPostingsList = make([]int, 0, sum)
-		i.numLocsPerPostingsList = make([]int, 0, sum)
+		i.numTermsPerPostingsList = make([]int, 0, roomy(sum))
+		i.numLocsPerPostingsList = make([]int, 0, roomy(sum))
 	}
 
 	visitField := func(field index.Field, docNum int) {
@@ -1068,7 +1068,7 @@ func (i *invertedIndexOpaque) realloc() {
 	if cap(i.Postings) >= numPostingsLists {
 		i.Postings = i.Postings[:numPostingsLists]
 	} else {
-		postings := make([]*roaring.Bitmap, numPostingsLists)
+		postings := make([]*roaring.Bitmap, numPostingsLists, roomy(numPostingsLists))
 		copy(postings, i.Postings[:cap(i.Postings)])
 		i.Postings = postings
 	}
@@ -1076,25 +1076,25 @@ func (i *invertedIndexOpaque) realloc() {
 		i.firstDoc = i.firstDoc[:numPostingsLists]
 		clear(i.firstDoc)
 	} else {
-		i.firstDoc = make([]uint32, numPostingsLists)
+		i.firstDoc = make([]uint32, numPostingsLists, roomy(numPostingsLists))
 	}
 	if cap(i.lastDoc) >= numPostingsLists {
 		i.lastDoc = i.lastDoc[:numPostingsLists]
 		clear(i.lastDoc)
 	} else {
-		i.lastDoc = make([]uint32, numPostingsLists)
+		i.lastDoc = make([]uint32, numPostingsLists, roomy(numPostingsLists))
 	}
 
 	if cap(i.FreqNorms) >= numPostingsLists {
 		i.FreqNorms = i.FreqNorms[:numPostingsLists]
 	} else {
-		i.FreqNorms = make([][]interimFreqNorm, numPostingsLists)
+		i.FreqNorms = make([][]interimFreqNorm, numPostingsLists, roomy(numPostingsLists))
 	}
 
 	if cap(i.freqNormsBacking) >= totTFs {
 		i.freqNormsBacking = i.freqNormsBacking[:totTFs]
 	} else {
-		i.freqNormsBacking = make([]interimFreqNorm, totTFs)
+		i.freqNormsBacking = make([]interimFreqNorm, totTFs, roomy(totTFs))
 	}
 
 	freqNormsBacking := i.freqNormsBacking
@@ -1106,13 +1106,13 @@ func (i *invertedIndexOpaque) realloc() {
 	if cap(i.Locs) >= numPostingsLists {
 		i.Locs = i.Locs[:numPostingsLists]
 	} else {
-		i.Locs = make([][]interimLoc, numPostingsLists)
+		i.Locs = make([][]interimLoc, numPostingsLists, roomy(numPostingsLists))
 	}
 
 	if cap(i.Runs) >= numPostingsLists {
 		i.Runs = i.Runs[:numPostingsLists]
 	} else {
-		i.Runs = make([][]interimRun, numPostingsLists)
+		i.Runs = make([][]interimRun, numPostingsLists, roomy(numPostingsLists))
 	}
 	// a term's runs in a doc: at most one a field with the term, from
 	// one backing (a run is 24 bytes; one a posting in small docs);
@@ -1121,7 +1121,7 @@ func (i *invertedIndexOpaque) realloc() {
 	if cap(i.runsBacking) >= totTFs {
 		i.runsBacking = i.runsBacking[:totTFs]
 	} else {
-		i.runsBacking = make([]interimRun, totTFs)
+		i.runsBacking = make([]interimRun, totTFs, roomy(totTFs))
 	}
 	runsBacking := i.runsBacking
 	for pid, numTerms := range i.numTermsPerPostingsList {
@@ -1135,7 +1135,7 @@ func (i *invertedIndexOpaque) realloc() {
 	if cap(i.locsBacking) >= totLocs {
 		i.locsBacking = i.locsBacking[:totLocs]
 	} else {
-		i.locsBacking = make([]interimLoc, totLocs)
+		i.locsBacking = make([]interimLoc, totLocs, roomy(totLocs))
 	}
 
 	locsBacking := i.locsBacking
@@ -1432,4 +1432,11 @@ func (io *invertedIndexOpaque) postingsOf(pid uint64) *roaring.Bitmap {
 		io.scratchBS.Add(f - 1)
 	}
 	return io.scratchBS
+}
+
+// roomy is the capacity to give working state that has to grow for n:
+// room for the next segment's being a little larger, as successive
+// segments of a shard's indexing often are, so it is not remade.
+func roomy(n int) int {
+	return n + n/4
 }

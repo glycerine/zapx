@@ -53,7 +53,7 @@ func (z *ZapPlugin) NewUsing(results []index.Document, config map[string]interfa
 
 func (z *ZapPlugin) newWithChunkMode(results []index.Document,
 	chunkMode uint32, config map[string]interface{}) (segment.Segment, uint64, error) {
-	s := interimPool.Get().(*interim)
+	s := getInterim()
 
 	zapStats, ok := config[segment.StatsKey].(*segment.Stats)
 	if !ok || zapStats == nil {
@@ -89,13 +89,37 @@ func (z *ZapPlugin) newWithChunkMode(results []index.Document,
 		s.lastNumDocs = len(results)
 		s.lastOutSize = len(br.Bytes())
 		sb.setBytesWritten(totalBytesWritten)
-		interimPool.Put(s)
+		putInterim(s)
 	}
 
 	return sb, uint64(len(br.Bytes())), err
 }
 
 var interimPool = sync.Pool{New: func() interface{} { return &interim{} }}
+
+// interimsKept holds a few interims apart from interimPool, which every
+// collection empties: the working state of building a segment, sized
+// by the last ones, for the next segment, though collections run
+// between them (as they do while a shard indexes). Beyond these few,
+// the pool.
+var interimsKept = make(chan *interim, 2)
+
+func getInterim() *interim {
+	select {
+	case s := <-interimsKept:
+		return s
+	default:
+		return interimPool.Get().(*interim)
+	}
+}
+
+func putInterim(s *interim) {
+	select {
+	case interimsKept <- s:
+	default:
+		interimPool.Put(s)
+	}
+}
 
 // interim holds temporary working data used while converting from
 // analysis results to a zap-encoded segment

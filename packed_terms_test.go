@@ -220,7 +220,14 @@ func TestSuccessiveSegmentsReuseWorkingState(t *testing.T) {
 		sb.Close()
 		return c
 	}
-	build(1700) // warm the stub fields' caches
+	build(2000) // warm the stub fields' caches, all of them
+	// then drop that interim, for one warmed by a smaller segment
+	for len(interimsKept) > 0 {
+		<-interimsKept
+	}
+	runtime.GC()
+	runtime.GC()
+	build(1700)
 	worst := 0.0
 	for _, n := range []int{1800, 1900, 2000} {
 		postings := 0
