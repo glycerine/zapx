@@ -527,7 +527,9 @@ func (io *invertedIndexOpaque) writeDicts(w *FileWriter) error {
 	locEncoder := newChunkedIntCoder(1024, uint64(len(io.results)-1))
 	var locBuf []byte // one (doc, term) run of encoded locations
 
-	var docTermMap [][]byte
+	// each doc's terms, for doc values: the last segment's lists, kept
+	docTermMap := io.docTermMap
+	defer func() { io.docTermMap = docTermMap }()
 
 	if io.builder == nil {
 		io.builder, err = vellum.New(&io.builderBuf, vellumBuilderOpts)
@@ -538,7 +540,11 @@ func (io *invertedIndexOpaque) writeDicts(w *FileWriter) error {
 
 	for fieldID, terms := range io.DictKeys {
 		if cap(docTermMap) < len(io.results) {
-			docTermMap = make([][]byte, len(io.results))
+			docTermMap = append(docTermMap[:cap(docTermMap)], make([][]byte, roomy(len(io.results))-cap(docTermMap))...)
+			docTermMap = docTermMap[:len(io.results)]
+			for docNum := range docTermMap {
+				docTermMap[docNum] = docTermMap[docNum][:0]
+			}
 		} else {
 			docTermMap = docTermMap[:len(io.results)]
 			for docNum := range docTermMap { // reset the docTermMap
@@ -700,7 +706,7 @@ func (io *invertedIndexOpaque) writeDicts(w *FileWriter) error {
 		if io.FieldsOptions[io.FieldsInv[fieldID]].SkipDVChunking() {
 			chunkSize = 1
 		}
-		fdvEncoder := newChunkedContentCoder(chunkSize, uint64(len(io.results)-1), w, false, io.FieldsOptions[io.FieldsInv[fieldID]].SkipDVCompression())
+		fdvEncoder := io.docValueCoder(chunkSize, uint64(len(io.results)-1), w, io.FieldsOptions[io.FieldsInv[fieldID]].SkipDVCompression())
 		if io.IncludeDocValues[fieldID] {
 			for docNum, docTerms := range docTermMap {
 				if fieldTermMap, ok := io.extraDocValues[docNum]; ok {
@@ -1202,7 +1208,9 @@ func (i *invertedTextIndexSection) InitOpaque(args map[string]interface{}) reset
 }
 
 type invertedIndexOpaque struct {
-	bytesWritten uint64 // atomic access to this variable, moved to top to correct alignment issues on ARM, 386 and 32-bit MIPS.
+	docTermMap   [][]byte             // writeDicts', kept
+	dvCoder      *chunkedContentCoder // docValueCoder's
+	bytesWritten uint64               // atomic access to this variable, moved to top to correct alignment issues on ARM, 386 and 32-bit MIPS.
 
 	results []index.Document
 
@@ -1440,4 +1448,20 @@ func (io *invertedIndexOpaque) postingsOf(pid uint64) *roaring.Bitmap {
 // segments of a shard's indexing often are, so it is not remade.
 func roomy(n int) int {
 	return n + n/4
+}
+
+// docValueCoder is the coder of a field's doc values, one kept from
+// field to field and segment to segment, its buffers with it.
+func (io *invertedIndexOpaque) docValueCoder(chunkSize, maxDocNum uint64, w *FileWriter, skipCompression bool) *chunkedContentCoder {
+	c := io.dvCoder
+	if c == nil {
+		c = newChunkedContentCoder(chunkSize, maxDocNum, w, false, skipCompression)
+		io.dvCoder = c
+		return c
+	}
+	// sized first, so Reset clears every chunk length now in use
+	c.SetChunkSize(chunkSize, maxDocNum)
+	c.Reset()
+	c.w, c.progressiveWrite, c.skipCompression = w, false, skipCompression
+	return c
 }
