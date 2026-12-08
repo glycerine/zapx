@@ -106,6 +106,17 @@ func (w *FileWriter) process(data []byte) []byte {
 	return data
 }
 
+// grow makes room for n more bytes, if the writer is to a buffer (as
+// an in-memory segment's is) and n is large enough to be worth it.
+func (w *FileWriter) grow(n int) {
+	if n < 1<<20 {
+		return
+	}
+	if g, ok := w.c.w.(interface{ Grow(int) }); ok {
+		g.Grow(n)
+	}
+}
+
 func (w *FileWriter) Count() int {
 	return w.c.Count()
 }

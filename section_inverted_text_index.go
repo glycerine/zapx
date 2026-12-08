@@ -460,10 +460,44 @@ func (i *invertedIndexOpaque) BytesRead() uint64 {
 
 func (i *invertedIndexOpaque) ResetBytesRead(uint64) {}
 
+// writeEstimate is about the bytes writeDicts writes: its term
+// locations, which are encoded about as packed runs are, a fifth more
+// (and unpacked
+// ones about 5 bytes each), the freqs and norms, the terms (in the
+// dictionaries and doc values), and a little per postings list.
+func (io *invertedIndexOpaque) writeEstimate() int {
+	n := 0
+	for _, runs := range io.Runs {
+		for _, r := range runs {
+			n += len(r.packed) + 1
+		}
+	}
+	// a written location's position delta carries one more bit (whether
+	// field or array positions follow), which tips some into one more
+	// varint byte
+	n += n / 5
+	for _, locs := range io.Locs {
+		n += 5 * len(locs)
+	}
+	for _, fns := range io.FreqNorms {
+		n += 6*len(fns) + 32
+	}
+	for _, keys := range io.DictKeys {
+		for _, k := range keys {
+			n += 2*len(k) + 8
+		}
+	}
+	return n
+}
+
 func (io *invertedIndexOpaque) writeDicts(w *FileWriter) error {
 	if len(io.results) == 0 {
 		return nil
 	}
+
+	// make room at once for what is about to be written, rather than
+	// let the segment's buffer double (and copy itself) as it grows
+	w.grow(io.writeEstimate())
 
 	dictOffsets := make([]uint64, len(io.FieldsInv))
 	var err error
