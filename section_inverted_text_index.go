@@ -20,6 +20,7 @@ import (
 	"math"
 	"sort"
 	"sync/atomic"
+	"unsafe"
 
 	"github.com/RoaringBitmap/roaring/v2"
 	index "github.com/blevesearch/bleve_index_api"
@@ -473,13 +474,13 @@ func (io *invertedIndexOpaque) writeEstimate() int {
 		// its last block's
 		for _, runs := range io.Runs {
 			for _, r := range runs {
-				n += len(r.packed) + 4 + 2*len(r.ap)
+				n += int(r.plen) + 4 + 2*len(io.runAPs[r.ap])
 			}
 		}
 	} else {
 		for _, runs := range io.Runs {
 			for _, r := range runs {
-				n += len(r.packed) + 1
+				n += int(r.plen) + 1
 			}
 		}
 		// a written location's position delta carries one more bit
@@ -598,18 +599,18 @@ func (io *invertedIndexOpaque) writeDicts(w *FileWriter) error {
 					runOffset += int(freqNorm.numRuns)
 					numUnpacked := freqNorm.numLocs
 					for _, r := range docRuns {
-						numUnpacked -= r.n
+						numUnpacked -= int(r.n)
 					}
 					for _, loc := range locs[locOffset : locOffset+numUnpacked] {
 						lw.add(uint64(loc.fieldID),
 							loc.pos(), loc.start(), loc.end(), loc.arrayposs())
 					}
 					for _, r := range docRuns {
-						ap := r.ap
+						ap := io.runAPs[r.ap]
 						if len(ap) == 0 {
 							ap = nil
 						}
-						if err := lw.addPacked(uint64(r.fieldID), ap, r.n, r.packed); err != nil {
+						if err := lw.addPacked(uint64(r.fieldID), ap, int(r.n), r.bytes()); err != nil {
 							return err
 						}
 					}
@@ -627,9 +628,11 @@ func (io *invertedIndexOpaque) writeDicts(w *FileWriter) error {
 
 				freqNormOffset++
 
-				docTermMap[docNum] = append(
-					append(docTermMap[docNum], term...),
-					index.DocValueTermSeparator)
+				if io.IncludeDocValues[fieldID] {
+					docTermMap[docNum] = append(
+						append(docTermMap[docNum], term...),
+						index.DocValueTermSeparator)
+				}
 			}
 
 			tfEncoder.Close()
@@ -787,7 +790,7 @@ func (io *invertedIndexOpaque) process(field index.Field, fieldID uint16, docNum
 				if field != "" {
 					locf = uint16(io.getOrDefineField(field))
 				}
-				io.Runs[pid] = append(io.Runs[pid], interimRun{packed: b, ap: ap, n: n, fieldID: locf})
+				io.Runs[pid] = append(io.Runs[pid], io.newRun(b, ap, n, locf))
 				numLocs += n
 				numRuns++
 			}
@@ -856,7 +859,7 @@ func (io *invertedIndexOpaque) process(field index.Field, fieldID uint16, docNum
 						io.lastDoc[pid] = docNum + 1
 					}
 					if n > 0 {
-						io.Runs[pid] = append(io.Runs[pid], interimRun{packed: b, ap: ap, n: n, fieldID: locf})
+						io.Runs[pid] = append(io.Runs[pid], io.newRun(b, ap, n, locf))
 					}
 				})
 			}
@@ -1111,6 +1114,23 @@ func (i *invertedIndexOpaque) realloc() {
 	} else {
 		i.Runs = make([][]interimRun, numPostingsLists)
 	}
+	// a term's runs in a doc: at most one a field with the term, from
+	// one backing (a run is 24 bytes; one a posting in small docs);
+	// each term's capped, so a term with more (a composite gathering
+	// several packed fields) grows apart
+	if cap(i.runsBacking) >= totTFs {
+		i.runsBacking = i.runsBacking[:totTFs]
+	} else {
+		i.runsBacking = make([]interimRun, totTFs)
+	}
+	runsBacking := i.runsBacking
+	for pid, numTerms := range i.numTermsPerPostingsList {
+		i.Runs[pid] = runsBacking[0:0:numTerms]
+		runsBacking = runsBacking[numTerms:]
+	}
+	if len(i.runAPs) == 0 {
+		i.runAPs = append(i.runAPs, nil)
+	}
 
 	if cap(i.locsBacking) >= totLocs {
 		i.locsBacking = i.locsBacking[:totLocs]
@@ -1234,7 +1254,10 @@ type invertedIndexOpaque struct {
 	locsBacking []interimLoc
 
 	// postings id -> runs of packed locs, numRuns for each freq
-	Runs [][]interimRun
+	Runs        [][]interimRun
+	runsBacking []interimRun
+	// the array positions of runs: runAPs[0] is none
+	runAPs [][]uint64
 
 	numTermsPerPostingsList []int // key is postings list id
 	numLocsPerPostingsList  []int // key is postings list id
@@ -1304,10 +1327,13 @@ func (io *invertedIndexOpaque) Reset() (err error) {
 	io.freqNormsBacking = io.freqNormsBacking[:0]
 	io.Locs = io.Locs[:0]
 	for i := range io.Runs {
-		clear(io.Runs[i])
-		io.Runs[i] = io.Runs[i][:0]
+		io.Runs[i] = nil
 	}
 	io.Runs = io.Runs[:0]
+	clear(io.runsBacking)
+	io.runsBacking = io.runsBacking[:0]
+	clear(io.runAPs)
+	io.runAPs = io.runAPs[:0]
 	for i := range io.locsBacking {
 		io.locsBacking[i] = interimLoc{}
 	}
@@ -1356,6 +1382,21 @@ func (i *invertedIndexOpaque) Set(key string, val interface{}) {
 	case "locFmt":
 		i.locFmt = val.(locFormat)
 	}
+}
+
+// newRun is a run of n locations packed in b, at array positions ap
+// (kept once in runAPs while the same as the last run's).
+func (io *invertedIndexOpaque) newRun(b []byte, ap []uint64, n int, fieldID uint16) interimRun {
+	r := interimRun{packed: unsafe.SliceData(b), plen: uint32(len(b)), n: uint32(n), fieldID: fieldID}
+	if len(ap) > 0 {
+		k := len(io.runAPs) - 1
+		if last := io.runAPs[k]; len(last) != len(ap) || unsafe.SliceData(last) != unsafe.SliceData(ap) {
+			io.runAPs = append(io.runAPs, ap)
+			k++
+		}
+		r.ap = uint32(k)
+	}
+	return r
 }
 
 // addPosting adds docNum to the postings of pid: as its first doc, or to

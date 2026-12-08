@@ -128,8 +128,13 @@ func TestPackedTermsFields(t *testing.T) {
 }
 
 // Building a segment of many small packed docs again (the interim
-// pooled) allocates little a posting: the runs of packed locations come
-// from one backing, not a slice grown for each term.
+// pooled) allocates little a posting besides the segment's own bytes:
+// the runs of packed locations come from one backing of 24-byte runs,
+// not a slice grown for each term of 64-byte ones; no doc-value term
+// lists are made for fields without doc values; and the segment's
+// buffer is sized once, near what it holds, rather than guessed from
+// the last segment and then grown to twice what it held. Before: 129.6
+// bytes a posting in all, the buffer 2.1 times the segment.
 func TestPackedTermsAllocsPerPosting(t *testing.T) {
 	var maps atomic.Int64
 	words := []string{"alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel"}
@@ -157,11 +162,14 @@ func TestPackedTermsAllocsPerPosting(t *testing.T) {
 		docs = append(docs, d)
 	}
 	p := NewBlockLocsPlugin()
+	var segLen, segCap int
 	build := func() {
 		sb, _, err := p.New(docs)
 		if err != nil {
 			t.Fatal(err)
 		}
+		b := sb.(*SegmentBase)
+		segLen, segCap = len(b.mem), cap(b.mem)
 		sb.Close()
 	}
 	build() // warm the stub fields' caches and the pooled interim
@@ -173,9 +181,13 @@ func TestPackedTermsAllocsPerPosting(t *testing.T) {
 		runtime.ReadMemStats(&m1)
 		best = min(best, m1.TotalAlloc-m0.TotalAlloc)
 	}
-	per := float64(best) / float64(postings)
-	t.Logf("%d docs, %d postings: %d bytes allocated (%.1f a posting)", len(docs), postings, best, per)
-	if per > 40 {
-		t.Fatalf("%.1f bytes allocated a posting, want at most 40", per)
+	other := float64(best-uint64(segCap)) / float64(postings)
+	t.Logf("%d docs, %d postings: %d bytes allocated, the segment %d bytes in a buffer of %d; %.1f bytes a posting besides",
+		len(docs), postings, best, segLen, segCap, other)
+	if other > 32 {
+		t.Fatalf("%.1f bytes allocated a posting besides the segment, want at most 32", other)
+	}
+	if segCap*10 > segLen*14 {
+		t.Fatalf("segment buffer %d bytes for %d: want at most 1.4 times", segCap, segLen)
 	}
 }

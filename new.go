@@ -21,6 +21,7 @@ import (
 	"sort"
 	"sync"
 	"sync/atomic"
+	"unsafe"
 
 	index "github.com/blevesearch/bleve_index_api"
 	segment "github.com/blevesearch/scorch_segment_api/v2"
@@ -60,18 +61,10 @@ func (z *ZapPlugin) newWithChunkMode(results []index.Document,
 	}
 
 	s.stats = zapStats
+	// the buffer is sized once its documents are processed, from what
+	// they will write (convert), not from the last segment's size: a
+	// guess too small had it grow again, to twice what it held
 	var br bytes.Buffer
-	if s.lastNumDocs > 0 {
-		// use previous results to initialize the buf with an estimate
-		// size, but note that the interim instance comes from a
-		// global interimPool, so multiple scorch instances indexing
-		// different docs can lead to low quality estimates
-		estimateAvgBytesPerDoc := int(float64(s.lastOutSize/s.lastNumDocs) *
-			NewSegmentBufferNumResultsFactor)
-		estimateNumResults := int(float64(len(results)+NewSegmentBufferNumResultsBump) *
-			NewSegmentBufferAvgBytesPerDocFactor)
-		br.Grow(estimateAvgBytesPerDoc * estimateNumResults)
-	}
 
 	atomic.AddUint64(&s.stats.TotNewRootDocsProcessed, uint64(len(results)))
 	var err error
@@ -215,13 +208,19 @@ func asPackedTerms(f index.Field) (packedTermsField, bool) {
 	return pt, ok && pt.HasPackedLocations()
 }
 
-// interimRun is a run of a term's packed locations in a doc.
+// interimRun is a run of a term's packed locations in a doc, in 24
+// bytes (a segment of small docs has one a posting): its bytes as a
+// pointer and length, and its array positions as an index into the
+// interim's runAPs (0: none).
 type interimRun struct {
-	packed  []byte
-	ap      []uint64
-	n       int
+	packed  *byte
+	plen    uint32
+	n       uint32
+	ap      uint32
 	fieldID uint16
 }
+
+func (r *interimRun) bytes() []byte { return unsafe.Slice(r.packed, r.plen) }
 
 // visitPacked calls fn with the n locations packed in b: a group body
 // as bleve's analysis keeps it (visitGroupBody).
@@ -310,6 +309,19 @@ func (s *interim) convert() (uint64, uint64, error) {
 	}
 
 	s.processDocuments()
+
+	// room at once for what is about to be written: the stored fields
+	// and every section's estimate
+	est := 0
+	for _, result := range s.results {
+		est += int(result.StoredFieldsBytes()) + 16
+	}
+	for _, op := range s.opaque {
+		if e, ok := op.(interface{ writeEstimate() int }); ok {
+			est += e.writeEstimate()
+		}
+	}
+	s.w.grow(est)
 
 	storedIndexOffset, err := s.writeStoredFields()
 	if err != nil {

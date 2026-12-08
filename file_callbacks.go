@@ -15,6 +15,7 @@
 package zap
 
 import (
+	"bytes"
 	"encoding/binary"
 	"fmt"
 	"unsafe"
@@ -110,6 +111,17 @@ func (w *FileWriter) process(data []byte) []byte {
 // an in-memory segment's is) and n is large enough to be worth it.
 func (w *FileWriter) grow(n int) {
 	if n < 1<<20 {
+		return
+	}
+	if b, ok := w.c.w.(*bytes.Buffer); ok {
+		// to what it will hold, not bytes.Buffer.Grow's twice what it
+		// has plus n: the buffer is the segment, kept as it is
+		if b.Available() >= n {
+			return
+		}
+		nb := make([]byte, b.Len(), b.Len()+n+n/16)
+		copy(nb, b.Bytes())
+		*b = *bytes.NewBuffer(nb)
 		return
 	}
 	if g, ok := w.c.w.(interface{ Grow(int) }); ok {
