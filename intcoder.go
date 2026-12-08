@@ -143,9 +143,10 @@ func (c *chunkedIntCoder) Write(w io.Writer) (int, error) {
 
 	// process each chunk's data individually and recalculate the chunk
 	// lengths based on the processed data
-	if fw, ok := w.(*FileWriter); ok && fw != nil {
+	// (only a FileWriter with a processor changes them: else, no copy)
+	if fw, ok := w.(*FileWriter); ok && fw != nil && fw.processor != nil {
 		var pos int
-		processedBuf := make([]byte, 0)
+		processedBuf := make([]byte, 0, len(c.final))
 		for i := 0; i < len(c.chunkLens); i++ {
 			if c.chunkLens[i] == 0 {
 				continue
