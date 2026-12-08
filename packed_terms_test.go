@@ -136,30 +136,10 @@ func TestPackedTermsFields(t *testing.T) {
 // the last segment and then grown to twice what it held. Before: 129.6
 // bytes a posting in all, the buffer 2.1 times the segment.
 func TestPackedTermsAllocsPerPosting(t *testing.T) {
-	var maps atomic.Int64
-	words := []string{"alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel"}
-	var docs []index.Document
+	docs, per := packedTestDocs(2000)
 	postings := 0
-	for i := range 2000 {
-		var b strings.Builder
-		distinct := map[string]bool{}
-		for k := range 60 {
-			w := fmt.Sprintf("%s%d", words[(i+k)%len(words)], (i*7+k*13)%500)
-			distinct[w] = true
-			if k > 0 {
-				b.WriteByte(' ')
-			}
-			b.WriteString(w)
-		}
-		postings += len(distinct)
-		id := fmt.Sprintf("d%d", i)
-		d := newStubDocument(id, []*stubField{
-			newStubFieldSplitString("_id", nil, id, true, false, false),
-			newStubFieldSplitString("body", nil, b.String(), false, false, true),
-		}, "")
-		d.packedFields, d.packedMaps = []int{1}, &maps
-		d.cacheWrappers()
-		docs = append(docs, d)
+	for _, n := range per {
+		postings += n
 	}
 	p := NewBlockLocsPlugin()
 	var segLen, segCap int
@@ -189,5 +169,75 @@ func TestPackedTermsAllocsPerPosting(t *testing.T) {
 	}
 	if segCap*10 > segLen*14 {
 		t.Fatalf("segment buffer %d bytes for %d: want at most 1.4 times", segCap, segLen)
+	}
+}
+
+// packedTestDocs is n small docs of a packed body field of 60 words,
+// and the postings of each.
+func packedTestDocs(n int) ([]index.Document, []int) {
+	var maps atomic.Int64
+	words := []string{"alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel"}
+	var docs []index.Document
+	var per []int
+	for i := range n {
+		var b strings.Builder
+		distinct := map[string]bool{}
+		for k := range 60 {
+			w := fmt.Sprintf("%s%d", words[(i+k)%len(words)], (i*7+k*13)%500)
+			distinct[w] = true
+			if k > 0 {
+				b.WriteByte(' ')
+			}
+			b.WriteString(w)
+		}
+		per = append(per, len(distinct))
+		id := fmt.Sprintf("d%d", i)
+		d := newStubDocument(id, []*stubField{
+			newStubFieldSplitString("_id", nil, id, true, false, false),
+			newStubFieldSplitString("body", nil, b.String(), false, false, true),
+		}, "")
+		d.packedFields, d.packedMaps = []int{1}, &maps
+		d.cacheWrappers()
+		docs = append(docs, d)
+	}
+	return docs, per
+}
+
+// Segments built one after another, a little larger each time and with
+// collections between, as a shard's indexing builds them, reuse the
+// interim's working state: a collection does not take it (a sync.Pool
+// is emptied by every one), and a backing outgrown grows with room for
+// the next. Before: each segment remade its backings.
+func TestSuccessiveSegmentsReuseWorkingState(t *testing.T) {
+	docs, per := packedTestDocs(2000)
+	p := NewBlockLocsPlugin()
+	build := func(n int) int {
+		sb, _, err := p.New(docs[:n])
+		if err != nil {
+			t.Fatal(err)
+		}
+		c := cap(sb.(*SegmentBase).mem)
+		sb.Close()
+		return c
+	}
+	build(1700) // warm the stub fields' caches
+	worst := 0.0
+	for _, n := range []int{1800, 1900, 2000} {
+		postings := 0
+		for _, k := range per[:n] {
+			postings += k
+		}
+		runtime.GC()
+		runtime.GC()
+		var m0, m1 runtime.MemStats
+		runtime.ReadMemStats(&m0)
+		segCap := build(n)
+		runtime.ReadMemStats(&m1)
+		other := float64(m1.TotalAlloc-m0.TotalAlloc-uint64(segCap)) / float64(postings)
+		t.Logf("%d docs, %d postings: %.1f bytes a posting besides the segment", n, postings, other)
+		worst = max(worst, other)
+	}
+	if worst > 32 {
+		t.Fatalf("%.1f bytes allocated a posting besides the segment, want at most 32", worst)
 	}
 }
