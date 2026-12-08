@@ -1,4 +1,4 @@
-module github.com/blevesearch/zapx/v17
+module github.com/glycerine/zapx/v17
 
 go 1.25.0
 

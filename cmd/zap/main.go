@@ -15,7 +15,7 @@
 package main
 
 import (
-	"github.com/blevesearch/zapx/v17/cmd/zap/cmd"
+	"github.com/glycerine/zapx/v17/cmd/zap/cmd"
 )
 
 func main() {
