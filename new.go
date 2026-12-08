@@ -199,6 +199,22 @@ type packedLocsField interface {
 	VisitPackedLocations(term string, fn func(field string, arrayPositions []uint64, n int, packed []byte))
 }
 
+// packedTermsField is a field whose terms, with their frequencies and
+// packed locations, come in order from VisitPackedTerms rather than as
+// TokenFreqs (bleve's TextField with PackLocations): no map of them
+// need be made.
+type packedTermsField interface {
+	index.Field
+	HasPackedLocations() bool
+	PackedTermCount() int
+	VisitPackedTerms(fn func(term []byte, freq int, field string, arrayPositions []uint64, n int, packed []byte))
+}
+
+func asPackedTerms(f index.Field) (packedTermsField, bool) {
+	pt, ok := f.(packedTermsField)
+	return pt, ok && pt.HasPackedLocations()
+}
+
 // interimRun is a run of a term's packed locations in a doc.
 type interimRun struct {
 	packed  []byte

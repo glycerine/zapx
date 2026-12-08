@@ -9,19 +9,19 @@ import (
 	index "github.com/blevesearch/bleve_index_api"
 )
 
-// packedTermsField is a stubField whose terms come packed, as bleve's
+// packedStubField is a stubField whose terms come packed, as bleve's
 // analysis keeps them (VisitPackedTerms), its TokenFreqs without
 // Locations; maps counts the calls for TokenFreqs.
-type packedTermsField struct {
+type packedStubField struct {
 	*stubField
 	maps *atomic.Int64
 }
 
-func (p *packedTermsField) HasPackedLocations() bool { return true }
+func (p *packedStubField) HasPackedLocations() bool { return true }
 
-func (p *packedTermsField) PackedTermCount() int { return len(p.stubField.analyzedFreqs) }
+func (p *packedStubField) PackedTermCount() int { return len(p.stubField.analyzedFreqs) }
 
-func (p *packedTermsField) terms() []string {
+func (p *packedStubField) terms() []string {
 	var ts []string
 	for t := range p.stubField.analyzedFreqs {
 		ts = append(ts, t)
@@ -30,7 +30,7 @@ func (p *packedTermsField) terms() []string {
 	return ts
 }
 
-func (p *packedTermsField) body(term string) (int, []byte) {
+func (p *packedStubField) body(term string) (int, []byte) {
 	tf := p.stubField.analyzedFreqs[term]
 	var locs []testLoc
 	for _, l := range tf.Locations {
@@ -39,21 +39,21 @@ func (p *packedTermsField) body(term string) (int, []byte) {
 	return len(locs), packTestBody(locs)
 }
 
-func (p *packedTermsField) VisitPackedTerms(fn func(term []byte, freq int, field string, arrayPositions []uint64, n int, packed []byte)) {
+func (p *packedStubField) VisitPackedTerms(fn func(term []byte, freq int, field string, arrayPositions []uint64, n int, packed []byte)) {
 	for _, t := range p.terms() {
 		n, b := p.body(t)
 		fn([]byte(t), p.stubField.analyzedFreqs[t].Frequency(), "", p.arrayPositions, n, b)
 	}
 }
 
-func (p *packedTermsField) VisitPackedLocations(term string, fn func(field string, arrayPositions []uint64, n int, packed []byte)) {
+func (p *packedStubField) VisitPackedLocations(term string, fn func(field string, arrayPositions []uint64, n int, packed []byte)) {
 	if _, ok := p.stubField.analyzedFreqs[term]; ok {
 		n, b := p.body(term)
 		fn("", p.arrayPositions, n, b)
 	}
 }
 
-func (p *packedTermsField) AnalyzedTokenFrequencies() index.TokenFrequencies {
+func (p *packedStubField) AnalyzedTokenFrequencies() index.TokenFrequencies {
 	p.maps.Add(1)
 	rv := index.TokenFrequencies{}
 	for t, tf := range p.stubField.analyzedFreqs {

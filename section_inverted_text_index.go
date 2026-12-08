@@ -807,6 +807,7 @@ func (io *invertedIndexOpaque) process(field index.Field, fieldID uint16, docNum
 						numRuns: numRuns,
 						numLocs: numLocs,
 					})
+				io.lastDoc[pid] = docNum + 1
 
 				if len(tf.Locations) > 0 {
 					locs := io.Locs[pid]
@@ -823,6 +824,45 @@ func (io *invertedIndexOpaque) process(field index.Field, fieldID uint16, docNum
 				}
 			}
 		}
+		for fid, pts := range io.reusablePackedTerms {
+			if len(pts) == 0 {
+				continue
+			}
+			dict := io.Dicts[fid]
+			norm := math.Float32frombits(uint32(io.reusableFieldLens[fid]))
+			for _, pt := range pts {
+				pt.VisitPackedTerms(func(term []byte, freq int, field string, ap []uint64, n int, b []byte) {
+					pid := dict[string(term)] - 1
+					locf := uint16(fid)
+					if field != "" {
+						locf = uint16(io.getOrDefineField(field))
+					}
+					if io.lastDoc[pid] == docNum+1 {
+						// the doc's other field of this id had the term
+						fn := &io.FreqNorms[pid][len(io.FreqNorms[pid])-1]
+						fn.freq += uint64(freq)
+						fn.numLocs += n
+						if n > 0 {
+							fn.numRuns++
+						}
+					} else {
+						io.addPosting(pid, docNum)
+						var runs int32
+						if n > 0 {
+							runs = 1
+						}
+						io.FreqNorms[pid] = append(io.FreqNorms[pid],
+							interimFreqNorm{freq: uint64(freq), norm: norm, numRuns: runs, numLocs: n})
+						io.lastDoc[pid] = docNum + 1
+					}
+					if n > 0 {
+						io.Runs[pid] = append(io.Runs[pid], interimRun{packed: b, ap: ap, n: n, fieldID: locf})
+					}
+				})
+			}
+			clear(pts)
+			io.reusablePackedTerms[fid] = pts[:0]
+		}
 		for i := 0; i < len(io.FieldsInv); i++ { // clear these for reuse
 			io.reusableFieldLens[i] = 0
 			io.reusableFieldTFs[i] = nil
@@ -834,6 +874,14 @@ func (io *invertedIndexOpaque) process(field index.Field, fieldID uint16, docNum
 		return
 	}
 
+	if pt, ok := asPackedTerms(field); ok {
+		for int(fieldID) >= len(io.reusablePackedTerms) {
+			io.reusablePackedTerms = append(io.reusablePackedTerms, nil)
+		}
+		io.reusablePackedTerms[fieldID] = append(io.reusablePackedTerms[fieldID], pt)
+		io.reusableFieldLens[fieldID] += field.AnalyzedLength()
+		return
+	}
 	if pf, ok := field.(packedLocsField); ok && pf.HasPackedLocations() {
 		for int(fieldID) >= len(io.reusableFieldPacked) {
 			io.reusableFieldPacked = append(io.reusableFieldPacked, nil)
@@ -902,7 +950,13 @@ func (i *invertedIndexOpaque) realloc() {
 		for len(hints) <= fieldID {
 			hints = append(hints, 0)
 		}
-		hints[fieldID] = max(hints[fieldID], len(field.AnalyzedTokenFrequencies()))
+		n := 0
+		if pt, ok := asPackedTerms(field); ok {
+			n = pt.PackedTermCount()
+		} else {
+			n = len(field.AnalyzedTokenFrequencies())
+		}
+		hints[fieldID] = max(hints[fieldID], n)
 	}
 	for _, result := range i.results {
 		result.VisitComposite(func(field index.CompositeField) { hint(field) })
@@ -925,6 +979,26 @@ func (i *invertedIndexOpaque) realloc() {
 
 		dict := i.Dicts[fieldID]
 		dictKeys := i.DictKeys[fieldID]
+
+		if pt, ok := asPackedTerms(field); ok {
+			pt.VisitPackedTerms(func(term []byte, _ int, _ string, _ []uint64, _ int, _ []byte) {
+				if _, exists := dict[string(term)]; !exists {
+					pidNext++
+					k := string(term)
+					dict[k] = uint64(pidNext)
+					dictKeys = append(dictKeys, k)
+					i.numTermsPerPostingsList = append(i.numTermsPerPostingsList, 0)
+					i.numLocsPerPostingsList = append(i.numLocsPerPostingsList, 0)
+				}
+				i.numTermsPerPostingsList[dict[string(term)]-1]++
+			})
+			totTFs += pt.PackedTermCount()
+			i.DictKeys[fieldID] = dictKeys
+			if field.Options().IncludeDocValues() {
+				i.IncludeDocValues[fieldID] = true
+			}
+			return
+		}
 
 		tfs := field.AnalyzedTokenFrequencies()
 		for term, tf := range tfs {
@@ -1000,6 +1074,12 @@ func (i *invertedIndexOpaque) realloc() {
 		clear(i.firstDoc)
 	} else {
 		i.firstDoc = make([]uint32, numPostingsLists)
+	}
+	if cap(i.lastDoc) >= numPostingsLists {
+		i.lastDoc = i.lastDoc[:numPostingsLists]
+		clear(i.lastDoc)
+	} else {
+		i.lastDoc = make([]uint32, numPostingsLists)
 	}
 
 	if cap(i.FreqNorms) >= numPostingsLists {
@@ -1172,6 +1252,12 @@ type invertedIndexOpaque struct {
 	reusableFieldTFs  []index.TokenFrequencies
 	// field id -> the doc's fields of that id whose locations are packed
 	reusableFieldPacked [][]packedLocsField
+	// field id -> the doc's fields of that id whose terms are packed
+	// (packedTermsField), read in order rather than as TokenFreqs
+	reusablePackedTerms [][]packedTermsField
+	// lastDoc[pid]: 1 + the doc that last got a posting of pid, so a
+	// doc's second field with a term adds to its posting
+	lastDoc []uint32
 
 	tmp0 []byte
 
@@ -1235,6 +1321,11 @@ func (io *invertedIndexOpaque) Reset() (err error) {
 
 	io.reusableFieldLens = io.reusableFieldLens[:0]
 	io.reusableFieldTFs = io.reusableFieldTFs[:0]
+	for i := range io.reusablePackedTerms {
+		clear(io.reusablePackedTerms[i])
+		io.reusablePackedTerms[i] = io.reusablePackedTerms[i][:0]
+	}
+	io.lastDoc = io.lastDoc[:0]
 
 	io.tmp0 = io.tmp0[:0]
 	io.extraDocValues = nil

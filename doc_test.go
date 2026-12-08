@@ -12,7 +12,7 @@ type stubDocument struct {
 	id        string
 	fields    []*stubField
 	composite []*stubField
-	// packedFields: the fields visited as packedTermsField, counting
+	// packedFields: the fields visited as packedStubField, counting
 	// in packedMaps the calls for their TokenFreqs
 	packedFields []int
 	packedMaps   *atomic.Int64
@@ -33,7 +33,7 @@ func (s *stubDocument) Size() int {
 func (s *stubDocument) VisitFields(visitor index.FieldVisitor) {
 	for i, f := range s.fields {
 		if slices.Contains(s.packedFields, i) {
-			visitor(&packedTermsField{stubField: f, maps: s.packedMaps})
+			visitor(&packedStubField{stubField: f, maps: s.packedMaps})
 			continue
 		}
 		visitor(f)
