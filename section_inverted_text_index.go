@@ -344,7 +344,10 @@ func mergeAndPersistInvertedSection(segments []*SegmentBase, dropsIn []*roaring.
 		fdvReadersAvailable := false
 		var dvIterClone *docValueReader
 		var dvIter *docValueReader
-		for segmentI, segment := range segmentsInFocus {
+		// every segment with the field's doc values, not only those with
+		// its terms: a field may give doc values and have no terms
+		// (DocValueField)
+		for segmentI, segment := range segments {
 			// check for the closure in meantime
 			if isClosed(closeCh) {
 				return nil, seg.ErrClosed
@@ -354,15 +357,20 @@ func mergeAndPersistInvertedSection(segments []*SegmentBase, dropsIn []*roaring.
 				continue
 			}
 			fieldIDPlus1 := uint16(segment.fieldsMap[fieldName])
-			dvIter = segment.fieldDvReaders[SectionInvertedTextIndex][fieldIDPlus1-1]
+			dvrs := segment.fieldDvReaders[SectionInvertedTextIndex]
+			if fieldIDPlus1 == 0 || int(fieldIDPlus1) > len(dvrs) {
+				continue
+			}
+			dvIter = dvrs[fieldIDPlus1-1]
 			if dvIter != nil {
 				fdvReadersAvailable = true
 				dvIterClone = dvIter.cloneInto(dvIterClone)
+				docNums := newDocNumsIn[segmentI]
 				err = dvIterClone.iterateAllDocValues(segment, func(docNum uint64, terms []byte) error {
-					if newDocNums[segmentI][docNum] == docDropped {
+					if docNums[docNum] == docDropped {
 						return nil
 					}
-					err := fdvEncoder.Add(newDocNums[segmentI][docNum], terms)
+					err := fdvEncoder.Add(docNums[docNum], terms)
 					if err != nil {
 						return err
 					}
@@ -1039,11 +1047,18 @@ func (i *invertedIndexOpaque) realloc() {
 			i.IncludeDocValues[fieldID] = true
 		}
 
-		if f, ok := field.(index.GeoShapeField); ok {
+		var extra []byte
+		switch f := field.(type) {
+		case index.GeoShapeField:
+			extra = f.EncodedShape()
+		case DocValueField:
+			extra = f.DocValue()
+		}
+		if extra != nil {
 			if _, exists := i.extraDocValues[docNum]; !exists {
 				i.extraDocValues[docNum] = make(map[uint16][][]byte)
 			}
-			i.extraDocValues[docNum][fieldID] = append(i.extraDocValues[docNum][fieldID], f.EncodedShape())
+			i.extraDocValues[docNum][fieldID] = append(i.extraDocValues[docNum][fieldID], extra)
 		}
 	}
 

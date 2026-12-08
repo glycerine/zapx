@@ -376,7 +376,10 @@ func (sb *SegmentBase) VisitDocValues(localDocNum uint64, fields []string,
 
 		// initialize the docValueReader for the field if needed
 		if initDvReaders {
-			dvIter = sb.fieldDvReaders[SectionInvertedTextIndex][fieldID]
+			dvIter = nil
+			if dvrs := sb.fieldDvReaders[SectionInvertedTextIndex]; int(fieldID) < len(dvrs) {
+				dvIter = dvrs[fieldID]
+			}
 			if dvIter != nil {
 				dvs.dvrs[fieldID] = dvIter.cloneInto(dvs.dvrs[fieldID])
 			}
