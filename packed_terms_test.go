@@ -177,7 +177,8 @@ func TestPackedTermsAllocsPerPosting(t *testing.T) {
 
 // packedTestDocs is n small docs of a packed body field of 60 words,
 // and the postings of each.
-func packedTestDocs(n int) ([]index.Document, []int) {
+func packedTestDocs(n int, docValues ...bool) ([]index.Document, []int) {
+	dv := len(docValues) > 0 && docValues[0]
 	var maps atomic.Int64
 	words := []string{"alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel"}
 	var docs []index.Document
@@ -197,7 +198,7 @@ func packedTestDocs(n int) ([]index.Document, []int) {
 		id := fmt.Sprintf("d%d", i)
 		d := newStubDocument(id, []*stubField{
 			newStubFieldSplitString("_id", nil, id, true, false, false),
-			newStubFieldSplitString("body", nil, b.String(), false, false, true),
+			newStubFieldSplitString("body", nil, b.String(), false, dv, true),
 		}, "")
 		d.packedFields, d.packedMaps = []int{1}, &maps
 		d.cacheWrappers()
@@ -212,7 +213,18 @@ func packedTestDocs(n int) ([]index.Document, []int) {
 // is emptied by every one), and a backing outgrown grows with room for
 // the next. Before: each segment remade its backings.
 func TestSuccessiveSegmentsReuseWorkingState(t *testing.T) {
-	docs, per := packedTestDocs(2000)
+	testSuccessiveSegments(t, false)
+}
+
+// The same, the body field with doc values: the coder of a field's doc
+// values is one kept from field to field and segment to segment.
+// Before: a new one for each field of each segment.
+func TestSuccessiveSegmentsReuseDocValueCoder(t *testing.T) {
+	testSuccessiveSegments(t, true)
+}
+
+func testSuccessiveSegments(t *testing.T, dv bool) {
+	docs, per := packedTestDocs(2000, dv)
 	p := NewBlockLocsPlugin()
 	build := func(n int) int {
 		sb, _, err := p.New(docs[:n])
