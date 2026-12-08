@@ -38,7 +38,8 @@ type chunkedContentCoder struct {
 	currChunk uint64
 	chunkLens []uint64
 
-	compressed []byte // temp buf for snappy compression
+	compressed []byte // a chunk as written: chunkBuf's, or snappyBuf's
+	snappyBuf  []byte // snappy's output, the coder's own
 
 	w                io.Writer
 	progressiveWrite bool
@@ -157,7 +158,10 @@ func (c *chunkedContentCoder) flushContents() error {
 	if c.skipCompression {
 		c.compressed = c.chunkBuf.Bytes()
 	} else {
-		c.compressed = snappy.Encode(c.compressed[:cap(c.compressed)], c.chunkBuf.Bytes())
+		// into a buffer of the coder's own: compressed may be chunkBuf's
+		// (a chunk not compressed) or the writer's (process)
+		c.snappyBuf = snappy.Encode(c.snappyBuf[:cap(c.snappyBuf)], c.chunkBuf.Bytes())
+		c.compressed = c.snappyBuf
 	}
 
 	// process the compressed data using the callback
