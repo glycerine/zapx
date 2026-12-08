@@ -259,8 +259,14 @@ func testSuccessiveSegments(t *testing.T, dv bool) {
 		t.Logf("%d docs, %d postings: %.1f bytes a posting besides the segment", n, postings, other)
 		worst = max(worst, other)
 	}
-	if worst > 32 {
-		t.Fatalf("%.1f bytes allocated a posting besides the segment, want at most 32", worst)
+	// doc values add each doc's term lists to code, and the collector
+	// running in a build moves the count a little
+	bound := 32.0
+	if dv {
+		bound = 40
+	}
+	if worst > bound {
+		t.Fatalf("%.1f bytes allocated a posting besides the segment, want at most %.0f", worst, bound)
 	}
 }
 
