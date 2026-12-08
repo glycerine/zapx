@@ -2,6 +2,7 @@ package zap
 
 import (
 	"fmt"
+	"io"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -10,7 +11,9 @@ import (
 	"testing"
 	"unsafe"
 
+	"github.com/RoaringBitmap/roaring/v2"
 	index "github.com/blevesearch/bleve_index_api"
+	seg "github.com/blevesearch/scorch_segment_api/v2"
 )
 
 // packedStubField is a stubField whose terms come packed, as bleve's
@@ -246,5 +249,57 @@ func TestSuccessiveSegmentsReuseWorkingState(t *testing.T) {
 	}
 	if worst > 32 {
 		t.Fatalf("%.1f bytes allocated a posting besides the segment, want at most 32", worst)
+	}
+}
+
+// Merging segments reuses, from term to term, the postings lists and
+// their iterators it reads: one each for every term of every segment
+// was most of what a merge allocated. Before: the cardinality of each
+// term was found through a new postings list for each segment, and
+// each term's iterator was a new roaring one; 894.7 bytes a term. What
+// is left is mostly roaring's reading each bitmap's containers anew,
+// and the merge's one output buffer.
+func TestMergeAllocsPerTerm(t *testing.T) {
+	docs, _ := packedTestDocs(2000)
+	p := NewBlockLocsPlugin()
+	var sbs []*SegmentBase
+	for k := 0; k < 2000; k += 250 {
+		sb, _, err := p.New(docs[k : k+250])
+		if err != nil {
+			t.Fatal(err)
+		}
+		sbs = append(sbs, sb.(*SegmentBase))
+	}
+	terms := 0
+	for _, sb := range sbs {
+		d, err := sb.dictionary("body")
+		if err != nil {
+			t.Fatal(err)
+		}
+		it := d.AutomatonIterator(nil, nil, nil)
+		for e, _ := it.Next(); e != nil; e, _ = it.Next() {
+			terms++
+		}
+	}
+	merge := func() {
+		_, _, err := mergeSegmentBasesToWriter(sbs, make([]*roaring.Bitmap, len(sbs)), io.Discard,
+			nil, DefaultChunkMode, nil, nil, p.withFormat(nil), new(seg.Stats))
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	merge()
+	best := uint64(1 << 62)
+	for range 3 {
+		var m0, m1 runtime.MemStats
+		runtime.ReadMemStats(&m0)
+		merge()
+		runtime.ReadMemStats(&m1)
+		best = min(best, m1.TotalAlloc-m0.TotalAlloc)
+	}
+	per := float64(best) / float64(terms)
+	t.Logf("merging %d segments, %d terms in all: %d bytes allocated, %.1f a term", len(sbs), terms, best, per)
+	if per > 320 {
+		t.Fatalf("%.1f bytes allocated a term merged, want at most 320", per)
 	}
 }
