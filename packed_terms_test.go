@@ -1,10 +1,14 @@
 package zap
 
 import (
+	"fmt"
 	"path/filepath"
+	"runtime"
 	"sort"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"unsafe"
 
 	index "github.com/blevesearch/bleve_index_api"
 )
@@ -15,6 +19,11 @@ import (
 type packedStubField struct {
 	*stubField
 	maps *atomic.Int64
+
+	// the sorted terms and their packed locations, made once
+	sorted []string
+	bodies [][]byte
+	counts []int
 }
 
 func (p *packedStubField) HasPackedLocations() bool { return true }
@@ -40,9 +49,15 @@ func (p *packedStubField) body(term string) (int, []byte) {
 }
 
 func (p *packedStubField) VisitPackedTerms(fn func(term []byte, freq int, field string, arrayPositions []uint64, n int, packed []byte)) {
-	for _, t := range p.terms() {
-		n, b := p.body(t)
-		fn([]byte(t), p.stubField.analyzedFreqs[t].Frequency(), "", p.arrayPositions, n, b)
+	if p.sorted == nil {
+		p.sorted = p.terms()
+		for _, t := range p.sorted {
+			n, b := p.body(t)
+			p.counts, p.bodies = append(p.counts, n), append(p.bodies, b)
+		}
+	}
+	for i, t := range p.sorted {
+		fn(unsafe.Slice(unsafe.StringData(t), len(t)), p.stubField.analyzedFreqs[t].Frequency(), "", p.arrayPositions, p.counts[i], p.bodies[i])
 	}
 }
 
@@ -109,5 +124,58 @@ func TestPackedTermsFields(t *testing.T) {
 	}
 	if n := maps.Load(); n != 0 {
 		t.Fatalf("packed fields were asked for their TokenFreqs %d times, want none", n)
+	}
+}
+
+// Building a segment of many small packed docs again (the interim
+// pooled) allocates little a posting: the runs of packed locations come
+// from one backing, not a slice grown for each term.
+func TestPackedTermsAllocsPerPosting(t *testing.T) {
+	var maps atomic.Int64
+	words := []string{"alpha", "bravo", "charlie", "delta", "echo", "foxtrot", "golf", "hotel"}
+	var docs []index.Document
+	postings := 0
+	for i := range 2000 {
+		var b strings.Builder
+		distinct := map[string]bool{}
+		for k := range 60 {
+			w := fmt.Sprintf("%s%d", words[(i+k)%len(words)], (i*7+k*13)%500)
+			distinct[w] = true
+			if k > 0 {
+				b.WriteByte(' ')
+			}
+			b.WriteString(w)
+		}
+		postings += len(distinct)
+		id := fmt.Sprintf("d%d", i)
+		d := newStubDocument(id, []*stubField{
+			newStubFieldSplitString("_id", nil, id, true, false, false),
+			newStubFieldSplitString("body", nil, b.String(), false, false, true),
+		}, "")
+		d.packedFields, d.packedMaps = []int{1}, &maps
+		d.cacheWrappers()
+		docs = append(docs, d)
+	}
+	p := NewBlockLocsPlugin()
+	build := func() {
+		sb, _, err := p.New(docs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		sb.Close()
+	}
+	build() // warm the stub fields' caches and the pooled interim
+	best := uint64(1 << 62)
+	for range 3 {
+		var m0, m1 runtime.MemStats
+		runtime.ReadMemStats(&m0)
+		build()
+		runtime.ReadMemStats(&m1)
+		best = min(best, m1.TotalAlloc-m0.TotalAlloc)
+	}
+	per := float64(best) / float64(postings)
+	t.Logf("%d docs, %d postings: %d bytes allocated (%.1f a posting)", len(docs), postings, best, per)
+	if per > 40 {
+		t.Fatalf("%.1f bytes allocated a posting, want at most 40", per)
 	}
 }

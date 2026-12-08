@@ -16,6 +16,16 @@ type stubDocument struct {
 	// in packedMaps the calls for their TokenFreqs
 	packedFields []int
 	packedMaps   *atomic.Int64
+	wrappers     map[int]*packedStubField // made once (cacheWrappers)
+}
+
+// cacheWrappers makes the packed fields' wrappers once, so that their
+// caches last from one visit to the next.
+func (s *stubDocument) cacheWrappers() {
+	s.wrappers = map[int]*packedStubField{}
+	for _, i := range s.packedFields {
+		s.wrappers[i] = &packedStubField{stubField: s.fields[i], maps: s.packedMaps}
+	}
 }
 
 func (s *stubDocument) StoredFieldsBytes() uint64 {
@@ -32,6 +42,10 @@ func (s *stubDocument) Size() int {
 
 func (s *stubDocument) VisitFields(visitor index.FieldVisitor) {
 	for i, f := range s.fields {
+		if w := s.wrappers[i]; w != nil {
+			visitor(w)
+			continue
+		}
 		if slices.Contains(s.packedFields, i) {
 			visitor(&packedStubField{stubField: f, maps: s.packedMaps})
 			continue
