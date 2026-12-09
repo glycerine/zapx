@@ -8,10 +8,11 @@ import (
 
 // A postings list's record starts with the byte lengths of its freq and
 // location streams, which end where it starts (not their offsets in
-// the file, 3 or 4 bytes in a large segment); a stream's header is its
-// chunk count and the ends of all its chunks but the last, which its
-// length gives. So a term in one document, its streams of one chunk,
-// pays a byte for each length and each header.
+// the file, 3 or 4 bytes in a large segment); a stream's header is the
+// ends of all its chunks but the last, which its length gives (their
+// count the segment's documents and the chunk size give). So a term in
+// one document, its streams of one chunk, pays a byte for each length
+// and nothing for headers.
 func TestPostingsRecordIsLengths(t *testing.T) {
 	dir := t.TempDir()
 	bl := NewBlockLocsPlugin()
@@ -44,14 +45,15 @@ func TestPostingsRecordIsLengths(t *testing.T) {
 				}
 				if p.postings.GetCardinality() == 1 {
 					singles++
-					nc, h := binary.Uvarint(s.mem[p.freqOffset:])
-					if n1+n2 != 2 || nc != 1 || h != 1 {
-						t.Fatalf("%s %q: one doc; record lengths take %d bytes, freq header %d (%d chunks)", field, k, n1+n2, h, nc)
+					if n1+n2 != 2 {
+						t.Fatalf("%s %q: one doc; record lengths take %d bytes", field, k, n1+n2)
 					}
-					if locLen > 0 {
-						if nc, h = binary.Uvarint(s.mem[p.locOffset:]); nc != 1 || h != 1 {
-							t.Fatalf("%s %q: one doc; locations header %d bytes (%d chunks)", field, k, h, nc)
-						}
+					// no header: the stream is the posting's freq value alone
+					v, m := binary.Uvarint(s.mem[p.freqOffset:])
+					pi := p.iterator(true, false, false, nil)
+					x, _ := pi.Next()
+					if freq, _, _ := decodeFreqLocs(v); x == nil || freq != x.Frequency() || uint64(m) != tfLen {
+						t.Fatalf("%s %q: one doc; freq stream %d bytes, its value %d bytes", field, k, tfLen, m)
 					}
 				}
 			}
