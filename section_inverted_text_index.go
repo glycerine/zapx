@@ -504,9 +504,14 @@ func (io *invertedIndexOpaque) writeEstimate() int {
 	for _, fns := range io.FreqNorms {
 		n += 2*len(fns) + 32 // freq and flags; norms are the field lengths
 	}
-	for _, keys := range io.DictKeys {
+	for fieldID, keys := range io.DictKeys {
+		dv := fieldID < len(io.IncludeDocValues) && io.IncludeDocValues[fieldID]
 		for _, k := range keys {
 			n += 2*len(k) + 8
+			if dv {
+				// each document's list of its terms (compressed)
+				n += 4 * len(io.FreqNorms[io.Dicts[fieldID][k]-1])
+			}
 		}
 	}
 	return n
