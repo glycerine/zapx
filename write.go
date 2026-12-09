@@ -17,24 +17,56 @@ package zap
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"io"
+	"math"
 	"sync"
 
 	"github.com/RoaringBitmap/roaring/v2"
 	index "github.com/blevesearch/bleve_index_api"
 )
 
-// writes out the length of the roaring bitmap in bytes as varint
-// then writes out the roaring bitmap itself
-func writeRoaringWithLen(r *roaring.Bitmap, w io.Writer,
+var intItPool = sync.Pool{New: func() any { return new(roaring.IntIterator) }}
+
+// writeDocsWithLen writes a postings list's documents in whichever form
+// is smaller: their steps as uvarints, or roaring's bytes (run-optimized:
+// r is changed). Before them a uvarint: their length << 1, | 1 when they
+// are steps (readDocs).
+func writeDocsWithLen(r *roaring.Bitmap, w io.Writer,
 	reuseBufVarint []byte) (int, error) {
 	bb := roaringBufPool.Get().(*bytes.Buffer)
 	defer roaringBufPool.Put(bb)
 	bb.Reset()
-	if _, err := r.WriteTo(bb); err != nil {
-		return 0, err
+
+	// the steps, into the pooled buffer; and whether two documents are
+	// next to each other (else runs never help: RunOptimize is skipped)
+	var vb [binary.MaxVarintLen64]byte
+	prev, adjacent := uint32(0), false
+	it := intItPool.Get().(*roaring.IntIterator)
+	defer intItPool.Put(it)
+	it.Initialize(r)
+	for k := 0; it.HasNext(); k++ {
+		d := it.Next()
+		if k > 0 && d == prev+1 {
+			adjacent = true
+		}
+		bb.Write(vb[:binary.PutUvarint(vb[:], uint64(d-prev))])
+		prev = d
 	}
-	buf := bb.Bytes()
+	if adjacent {
+		r.RunOptimize()
+	}
+	var buf []byte
+	flag := uint64(0)
+	if bb.Len() < int(r.GetSerializedSizeInBytes()) {
+		buf, flag = bb.Bytes(), 1
+	} else {
+		bb.Reset()
+		if _, err := r.WriteTo(bb); err != nil {
+			return 0, err
+		}
+		buf = bb.Bytes()
+	}
 
 	var tw int
 
@@ -42,15 +74,14 @@ func writeRoaringWithLen(r *roaring.Bitmap, w io.Writer,
 		buf = fw.process(buf)
 	}
 
-	// write out the length
-	n := binary.PutUvarint(reuseBufVarint, uint64(len(buf)))
+	// write out the length and the form
+	n := binary.PutUvarint(reuseBufVarint, uint64(len(buf))<<1|flag)
 	nw, err := w.Write(reuseBufVarint[:n])
 	tw += nw
 	if err != nil {
 		return tw, err
 	}
 
-	// write out the roaring bytes
 	nw, err = w.Write(buf)
 	tw += nw
 	if err != nil {
@@ -58,6 +89,83 @@ func writeRoaringWithLen(r *roaring.Bitmap, w io.Writer,
 	}
 
 	return tw, nil
+}
+
+// readDocs reads into r a postings list's documents that
+// writeDocsWithLen wrote as steps. It lays them out in roaring's
+// serialized form (no runs) in the scratch sbuf and has r read that in
+// place, as it reads a segment's own roaring bytes: nothing allocated
+// but the scratch, which the caller keeps for the next list (r
+// references it until then).
+func readDocs(r *roaring.Bitmap, b []byte, docs []uint32, sbuf []byte) ([]uint32, []byte, error) {
+	docs = docs[:0]
+	prev := uint64(0)
+	for len(b) > 0 {
+		v, n := binary.Uvarint(b)
+		if n <= 0 || prev+v > math.MaxUint32 {
+			return docs, sbuf, fmt.Errorf("postings docs: bad step")
+		}
+		prev += v
+		docs = append(docs, uint32(prev))
+		b = b[n:]
+	}
+	// containers: runs of documents with the same high 16 bits
+	nc := 0
+	for i := range docs {
+		if i == 0 || docs[i]>>16 != docs[i-1]>>16 {
+			nc++
+		}
+	}
+	size := 8 + 8*nc
+	for i := 0; i < len(docs); {
+		j := i
+		for j < len(docs) && docs[j]>>16 == docs[i]>>16 {
+			j++
+		}
+		if j-i > 4096 {
+			size += 8192
+		} else {
+			size += 2 * (j - i)
+		}
+		i = j
+	}
+	if cap(sbuf) < size {
+		sbuf = make([]byte, size)
+	}
+	sbuf = sbuf[:size]
+	le := binary.LittleEndian
+	le.PutUint32(sbuf, 12346) // serialCookieNoRunContainer
+	le.PutUint32(sbuf[4:], uint32(nc))
+	kc, offs, data := 8, 8+4*nc, 8+8*nc
+	for i := 0; i < len(docs); {
+		j := i
+		for j < len(docs) && docs[j]>>16 == docs[i]>>16 {
+			j++
+		}
+		le.PutUint16(sbuf[kc:], uint16(docs[i]>>16))
+		le.PutUint16(sbuf[kc+2:], uint16(j-i-1))
+		le.PutUint32(sbuf[offs:], uint32(data))
+		kc, offs = kc+4, offs+4
+		if j-i > 4096 {
+			words := sbuf[data : data+8192]
+			clear(words)
+			for _, d := range docs[i:j] {
+				lo := d & 0xffff
+				words[lo>>3] |= 1 << (lo & 7)
+			}
+			data += 8192
+		} else {
+			for _, d := range docs[i:j] {
+				le.PutUint16(sbuf[data:], uint16(d))
+				data += 2
+			}
+		}
+		i = j
+	}
+	if _, err := r.FromBuffer(sbuf); err != nil {
+		return docs, sbuf, fmt.Errorf("postings docs: %v", err)
+	}
+	return docs, sbuf, nil
 }
 
 func persistFieldsSection(fieldsInv []string,

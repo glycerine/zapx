@@ -452,7 +452,7 @@ func writePostings(postings *roaring.Bitmap, tfEncoder, locEncoder *chunkedIntCo
 		return 0, err
 	}
 
-	_, err = writeRoaringWithLen(postings, w, bufMaxVarintLen64)
+	_, err = writeDocsWithLen(postings, w, bufMaxVarintLen64)
 	if err != nil {
 		return 0, err
 	}

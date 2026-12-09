@@ -96,7 +96,9 @@ var NormBits1Hit = uint64(1)
 // PostingsList is an in-memory representation of a postings list
 type PostingsList struct {
 	sb             *SegmentBase
-	field          string // the dictionary's
+	field          string   // the dictionary's
+	docsBuf        []uint32 // scratch: documents read as steps
+	docsSer        []byte   // and serialized for roaring, which reads them in place
 	postingsOffset uint64
 	freqOffset     uint64
 	locOffset      uint64
@@ -300,7 +302,9 @@ func (rv *PostingsList) read(postingsOffset uint64, d *Dictionary) error {
 	postingsLen, read = binary.Uvarint(d.sb.mem[postingsOffset+n : postingsOffset+n+binary.MaxVarintLen64])
 	n += uint64(read)
 
-	roaringBytes, err := d.sb.fileReader.process(d.sb.mem[postingsOffset+n : postingsOffset+n+postingsLen])
+	isSteps := postingsLen&1 == 1 // see writeDocsWithLen
+	postingsLen >>= 1
+	docBytes, err := d.sb.fileReader.process(d.sb.mem[postingsOffset+n : postingsOffset+n+postingsLen])
 	if err != nil {
 		return err
 	}
@@ -310,8 +314,12 @@ func (rv *PostingsList) read(postingsOffset uint64, d *Dictionary) error {
 	if rv.postings == nil {
 		rv.postings = roaring.NewBitmap()
 	}
-	_, err = rv.postings.FromBuffer(roaringBytes)
-	if err != nil {
+	if isSteps {
+		rv.docsBuf, rv.docsSer, err = readDocs(rv.postings, docBytes, rv.docsBuf, rv.docsSer)
+		if err != nil {
+			return err
+		}
+	} else if _, err = rv.postings.FromBuffer(docBytes); err != nil {
 		return fmt.Errorf("error loading roaring bitmap: %v", err)
 	}
 
