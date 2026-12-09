@@ -17,10 +17,11 @@ package zap
 import "github.com/glycerine/vellum"
 
 // vellumBuilderOpts is used for every FST zap builds (term dictionaries and
-// synonym thesauri). Suffix sharing is turned off (RegistryTableSize 0) to
-// save build time and memory, at the cost of a somewhat larger FST.
+// synonym thesauri): vellum's defaults, suffix sharing on. Upstream turned
+// it off (MB-74984) to save build time and memory; on brief's indexes of
+// files a dictionary is a sixth larger without it, and indexing no faster.
 var vellumBuilderOpts = &vellum.BuilderOpts{
 	Encoder:           1,
-	RegistryTableSize: 0,
-	RegistryMRUSize:   1,
+	RegistryTableSize: 10000,
+	RegistryMRUSize:   2,
 }
