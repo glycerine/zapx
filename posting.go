@@ -219,13 +219,13 @@ func (p *PostingsList) iterator(includeFreq, includeNorm, includeLocs bool,
 	// initialize freq chunk reader; the norms are the field lengths
 	if rv.includeFreqNorm {
 		rv.lens, _, _, _ = p.sb.FieldLengths(p.field)
-		rv.freqNormReader = newChunkedIntDecoder(p.sb.mem, p.freqOffset, p.freqLen, rv.freqNormReader, p.sb.fileReader)
+		rv.freqNormReader = newChunkedIntDecoder(p.sb.mem, p.freqOffset, p.freqLen, p.numChunks(), rv.freqNormReader, p.sb.fileReader)
 		rv.incrementBytesRead(rv.freqNormReader.getBytesRead())
 	}
 
 	// initialize the loc chunk reader
 	if rv.includeLocs {
-		rv.locReader = newChunkedIntDecoder(p.sb.mem, p.locOffset, p.locLen, rv.locReader, p.sb.fileReader)
+		rv.locReader = newChunkedIntDecoder(p.sb.mem, p.locOffset, p.locLen, p.numChunks(), rv.locReader, p.sb.fileReader)
 		rv.incrementBytesRead(rv.locReader.getBytesRead())
 	}
 
@@ -345,6 +345,16 @@ func (rv *PostingsList) read(postingsOffset uint64, d *Dictionary) error {
 	rv.chunkSize = chunkSize
 
 	return nil
+}
+
+// numChunks: the chunks of the list's freq and location streams, one
+// for every chunkSize of the segment's documents (chunkedIntCoder, its
+// maxDocNum the segment's last).
+func (p *PostingsList) numChunks() uint64 {
+	if p.chunkSize == 0 || p.sb.numDocs == 0 {
+		return 0
+	}
+	return (p.sb.numDocs-1)/p.chunkSize + 1
 }
 
 func (rv *PostingsList) init1Hit(fstVal uint64) error {

@@ -66,10 +66,9 @@ func TestNormsAreTheFieldLengths(t *testing.T) {
 					if p.locLen == 0 {
 						t.Fatalf("%s %s: no locations", name, field)
 					}
-					// less the chunk header: their count and all ends but the last
-					fo := p.freqOffset
-					nc, h := binary.Uvarint(s.mem[fo:])
-					for k := uint64(1); k < nc; k++ {
+					// less the chunk header: all ends but the last
+					fo, h := p.freqOffset, 0
+					for k := uint64(1); k < p.numChunks(); k++ {
 						_, m := binary.Uvarint(s.mem[fo+uint64(h):])
 						h += m
 					}

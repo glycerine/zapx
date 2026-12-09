@@ -161,9 +161,10 @@ func (c *chunkedIntCoder) Write(w io.Writer) (int, error) {
 	// calculate chunk offsets from chunk lengths
 	chunkOffsets := modifyLengthsToEndOffsets(c.chunkLens)
 
-	// write out the number of chunks & each chunk's end but the last:
-	// the stream's length (in the postings record) gives that
-	n := binary.PutUvarint(buf, uint64(len(chunkOffsets)))
+	// write out each chunk's end but the last: the stream's length (in
+	// the postings record) gives that, and their count the segment's
+	// documents and the chunk size (newChunkedIntDecoder)
+	n := 0
 	for _, chunkOffset := range chunkOffsets[:max(len(chunkOffsets)-1, 0)] {
 		n += binary.PutUvarint(buf[n:], chunkOffset)
 	}
