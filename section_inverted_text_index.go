@@ -636,15 +636,10 @@ func (io *invertedIndexOpaque) writeDicts(w *FileWriter) error {
 					locOffset += numUnpacked
 				}
 
-				// check if freq/norm is enabled
-				fl := encodeFreqLocs(freqNorm.freq, freqNorm.numLocs > 0, posOnly)
-				if freqNorm.freq > 0 {
-					err = tfEncoder.Add(docNum, fl,
-						uint64(math.Float32bits(freqNorm.norm)))
-				} else {
-					// if disabled, then skip the norm part
-					err = tfEncoder.Add(docNum, fl)
-				}
+				// the norm is not written: it is the document's length of
+				// the field, in the field lengths section
+				err = tfEncoder.Add(docNum,
+					encodeFreqLocs(freqNorm.freq, freqNorm.numLocs > 0, posOnly))
 				if err != nil {
 					return err
 				}

@@ -211,8 +211,9 @@ func (p *PostingsList) iterator(includeFreq, includeNorm, includeLocs bool,
 		return rv
 	}
 
-	// initialize freq chunk reader
+	// initialize freq chunk reader; the norms are the field lengths
 	if rv.includeFreqNorm {
+		rv.lens, _, _, _ = p.sb.FieldLengths(p.field)
 		rv.freqNormReader = newChunkedIntDecoder(p.sb.mem, p.freqOffset, rv.freqNormReader, p.sb.fileReader)
 		rv.incrementBytesRead(rv.freqNormReader.getBytesRead())
 	}
@@ -336,6 +337,7 @@ func (rv *PostingsList) init1Hit(fstVal uint64) error {
 
 // PostingsIterator provides a way to iterate through the postings list
 type PostingsIterator struct {
+	lens     []uint32 // the field's length in each document: the norms
 	postings *PostingsList
 	all      roaring.IntPeekable
 	allIt    *roaring.IntIterator // all's, kept for the next use
@@ -424,7 +426,9 @@ func (i *PostingsIterator) loadChunk(chunk int) error {
 
 // readFreqNormHasLocs reads a posting's freq, norm, whether it has
 // locations, and whether they are positions only (see encodeFreqLocs).
-func (i *PostingsIterator) readFreqNormHasLocs() (freq, normBits uint64, hasLocs, posOnly bool, err error) {
+// The norm is not in the stream: it is the document's length of the
+// field (lens, from the field lengths section).
+func (i *PostingsIterator) readFreqNormHasLocs(docNum uint64) (freq, normBits uint64, hasLocs, posOnly bool, err error) {
 	if i.normBits1Hit != 0 {
 		return 1, i.normBits1Hit, false, false, nil
 	}
@@ -435,15 +439,9 @@ func (i *PostingsIterator) readFreqNormHasLocs() (freq, normBits uint64, hasLocs
 	}
 
 	freq, hasLocs, posOnly = decodeFreqLocs(v)
-	if freq == 0 {
-		return freq, 0, hasLocs, posOnly, nil
+	if freq > 0 && docNum < uint64(len(i.lens)) {
+		normBits = uint64(i.lens[docNum])
 	}
-
-	normBits, err = i.freqNormReader.readUvarint()
-	if err != nil {
-		return 0, 0, false, false, fmt.Errorf("error reading norm: %v", err)
-	}
-
 	return freq, normBits, hasLocs, posOnly, nil
 }
 
@@ -458,12 +456,6 @@ func (i *PostingsIterator) skipFreqNormReadHasLocs() (freq uint64, hasLocs, posO
 	}
 
 	freq, hasLocs, posOnly = decodeFreqLocs(v)
-	if freq == 0 {
-		return freq, hasLocs, posOnly, nil
-	}
-
-	i.freqNormReader.SkipUvarint() // Skip normBits.
-
 	return freq, hasLocs, posOnly, nil
 }
 
@@ -608,7 +600,7 @@ func (i *PostingsIterator) nextAtOrAfter(atOrAfter uint64) (segment.Posting, err
 	var normBits uint64
 	var hasLocs, posOnly bool
 
-	rv.freq, normBits, hasLocs, posOnly, err = i.readFreqNormHasLocs()
+	rv.freq, normBits, hasLocs, posOnly, err = i.readFreqNormHasLocs(docNum)
 	if err != nil {
 		return nil, err
 	}
@@ -762,8 +754,7 @@ func (i *PostingsIterator) nextBytes() (
 		if i.buf == nil {
 			i.buf = make([]byte, binary.MaxVarintLen64*2)
 		}
-		n := binary.PutUvarint(i.buf, freqHasLocs1Hit)
-		n += binary.PutUvarint(i.buf[n:], i.normBits1Hit)
+		n := binary.PutUvarint(i.buf, freqHasLocs1Hit) // the norm is the field length
 		return docNum, uint64(1), i.normBits1Hit, i.buf[:n], nil, nil
 	}
 
@@ -771,7 +762,7 @@ func (i *PostingsIterator) nextBytes() (
 
 	var hasLocs, posOnly bool
 
-	freq, normBits, hasLocs, posOnly, err = i.readFreqNormHasLocs()
+	freq, normBits, hasLocs, posOnly, err = i.readFreqNormHasLocs(docNum)
 	if err != nil {
 		return 0, 0, 0, nil, nil, err
 	}

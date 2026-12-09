@@ -12,7 +12,8 @@ import (
 
 // A posting's norm is its document's length of the field, which the
 // field lengths section keeps once per document; the postings do not
-// repeat it. Their freq/norm stream is the freq values alone, and each
+// repeat it. Their freq/norm stream (past its chunk header) is the
+// freq values alone, and each
 // posting's Norm still comes out 1/sqrt(length): in new segments, and
 // after merges that copy postings or write them again.
 func TestNormsAreTheFieldLengths(t *testing.T) {
@@ -67,7 +68,13 @@ func TestNormsAreTheFieldLengths(t *testing.T) {
 					if lo == termNotEncoded {
 						t.Fatalf("%s %s: no locations", name, field)
 					}
-					tfBytes += int(lo - fo)
+					// less the chunk header: their count and offsets
+					nc, h := binary.Uvarint(s.mem[fo:])
+					for k := uint64(0); k < nc; k++ {
+						_, m := binary.Uvarint(s.mem[fo+uint64(h):])
+						h += m
+					}
+					tfBytes += int(lo-fo) - h
 				}
 				pi := p.iterator(true, true, false, nil)
 				for x, xerr := pi.Next(); x != nil && xerr == nil; x, xerr = pi.Next() {

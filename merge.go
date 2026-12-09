@@ -391,12 +391,7 @@ func mergeTermFreqNormLocs(fieldsMap map[string]uint16, term []byte, postItr *Po
 			}
 		}
 
-		fl := encodeFreqLocs(nextFreq, len(locs) > 0, posOnly)
-		if nextFreq > 0 {
-			err = tfEncoder.Add(hitNewDocNum, fl, nextNorm)
-		} else {
-			err = tfEncoder.Add(hitNewDocNum, fl)
-		}
+		err = tfEncoder.Add(hitNewDocNum, encodeFreqLocs(nextFreq, len(locs) > 0, posOnly))
 		if err != nil {
 			return 0, 0, 0, nil, err
 		}
