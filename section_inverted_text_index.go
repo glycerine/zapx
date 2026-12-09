@@ -502,7 +502,7 @@ func (io *invertedIndexOpaque) writeEstimate() int {
 		n += 5 * len(locs)
 	}
 	for _, fns := range io.FreqNorms {
-		n += 6*len(fns) + 32
+		n += 2*len(fns) + 32 // freq and flags; norms are the field lengths
 	}
 	for _, keys := range io.DictKeys {
 		for _, k := range keys {
