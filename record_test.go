@@ -64,3 +64,56 @@ func TestPostingsRecordIsLengths(t *testing.T) {
 		t.Fatal("no terms of one document")
 	}
 }
+
+// A term in one document is one record: its document number (shifted,
+// the low bit set) then the posting's freq value and its location run
+// at once, no lengths: the freq value is a uvarint and the run's size
+// follows from it. Other lists' records start with their freq stream's
+// length, shifted, the low bit clear.
+func TestOneDocumentTermIsOneRecord(t *testing.T) {
+	dir := t.TempDir()
+	bl := NewBlockLocsPlugin()
+	sb, _, err := bl.New(posTestDocs("a", 300, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := persistAndOpen(t, bl, sb, filepath.Join(dir, "a.zap"))
+	singles, others := 0, 0
+	for _, field := range []string{"body", "body2", "_id", "tag"} {
+		d, err := s.dictionary(field)
+		if err != nil {
+			t.Fatal(err)
+		}
+		it, err := d.fst.Iterator(nil, nil)
+		for err == nil {
+			k, v := it.Current()
+			if v&FSTValEncodingMask != FSTValEncoding1Hit {
+				p, perr := d.postingsListFromOffset(v, nil, nil)
+				if perr != nil {
+					t.Fatal(perr)
+				}
+				h, n := binary.Uvarint(s.mem[v:])
+				if p.postings.GetCardinality() == 1 {
+					singles++
+					doc := uint64(p.postings.Minimum())
+					if h != doc<<1|1 || p.freqOffset != v+uint64(n) {
+						t.Fatalf("%s %q: one doc (%d); record starts %d, freq stream at %d (record at %d)", field, k, doc, h, p.freqOffset, v)
+					}
+					_, fl := binary.Uvarint(s.mem[p.freqOffset:])
+					if p.locLen > 0 && p.locOffset != p.freqOffset+uint64(fl) {
+						t.Fatalf("%s %q: one doc; locations at %d, after the freq value %d", field, k, p.locOffset, p.freqOffset+uint64(fl))
+					}
+				} else {
+					others++
+					if h&1 != 0 || h>>1 != p.freqLen {
+						t.Fatalf("%s %q: %d docs; record starts %d, freq stream %d bytes", field, k, p.postings.GetCardinality(), h, p.freqLen)
+					}
+				}
+			}
+			err = it.Next()
+		}
+	}
+	if singles == 0 || others == 0 {
+		t.Fatalf("one-doc terms %d, others %d: want both", singles, others)
+	}
+}
