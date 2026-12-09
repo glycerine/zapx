@@ -87,7 +87,9 @@ func mergeAndPersistInvertedSection(segments []*SegmentBase, dropsIn []*roaring.
 	var bufLoc []byte
 	var mlw locRunWriter
 
-	var postings, cardPL *PostingsList
+	// the merge keeps no bitmap built from these past its next read: they
+	// may reuse their scratch (readDocs)
+	postings, cardPL := &PostingsList{mergeScratch: true}, &PostingsList{mergeScratch: true}
 	var postItr *PostingsIterator
 
 	fieldAddrs := make(map[int]int)

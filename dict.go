@@ -99,11 +99,11 @@ func (d *Dictionary) postingsListInit(rv *PostingsList, except *roaring.Bitmap) 
 			postings.Clear()
 		}
 
-		docsBuf, docsSer := rv.docsBuf, rv.docsSer
+		docsBuf, docsSer, mergeScratch := rv.docsBuf, rv.docsSer, rv.mergeScratch
 		*rv = PostingsList{} // clear the struct
 
 		rv.postings = postings
-		rv.docsBuf, rv.docsSer = docsBuf, docsSer
+		rv.docsBuf, rv.docsSer, rv.mergeScratch = docsBuf, docsSer, mergeScratch
 	}
 	rv.sb = d.sb
 	rv.field = d.field

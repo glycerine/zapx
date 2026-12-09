@@ -98,7 +98,8 @@ type PostingsList struct {
 	sb             *SegmentBase
 	field          string   // the dictionary's
 	docsBuf        []uint32 // scratch: documents read as steps
-	docsSer        []byte   // and serialized for roaring, which reads them in place
+	docsSer        []byte   // their serialized form, reused if mergeScratch
+	mergeScratch   bool     // a merge's: no bitmap built from postings outlives the next read (readDocs)
 	postingsOffset uint64
 	freqOffset     uint64
 	locOffset      uint64
@@ -327,7 +328,7 @@ func (rv *PostingsList) read(postingsOffset uint64, d *Dictionary) error {
 		rv.postings = roaring.NewBitmap()
 	}
 	if isSteps {
-		rv.docsBuf, rv.docsSer, err = readDocs(rv.postings, docBytes, rv.docsBuf, rv.docsSer)
+		rv.docsBuf, rv.docsSer, err = readDocs(rv.postings, docBytes, rv.docsBuf, rv.docsSer, rv.mergeScratch)
 		if err != nil {
 			return err
 		}

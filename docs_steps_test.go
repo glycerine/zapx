@@ -113,7 +113,7 @@ func TestPostingsDocsRoundTrip(t *testing.T) {
 		}
 		if h&1 == 1 {
 			var err error
-			docs, sbuf, err = readDocs(got, b, docs, sbuf)
+			docs, sbuf, err = readDocs(got, b, docs, sbuf, true)
 			if err != nil {
 				t.Fatalf("%s: %v", name, err)
 			}
@@ -124,5 +124,38 @@ func TestPostingsDocsRoundTrip(t *testing.T) {
 			t.Fatalf("%s (steps %v): %d docs back, want %d", name, h&1 == 1, got.GetCardinality(), in.GetCardinality())
 		}
 		t.Logf("%-8s %6d docs: %6d bytes, steps %v", name, in.GetCardinality(), len(b), h&1 == 1)
+	}
+}
+
+// Bitmaps read from steps hold up after the postings list is reused for
+// other terms: roaring shares a read bitmap's containers (copy on
+// write, taking them as immutable as a segment's mapped bytes), as
+// DocNumbers does ORing each id's documents together.
+func TestPostingsDocsOutliveReuse(t *testing.T) {
+	dir := t.TempDir()
+	bl := NewBlockLocsPlugin()
+	sb, _, err := bl.New(posTestDocs("a", 300, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := persistAndOpen(t, bl, sb, filepath.Join(dir, "a.zap"))
+	ids := []string{"a003", "a017", "a150", "a299"}
+	got, err := s.DocNumbers(ids)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := roaring.New()
+	for _, id := range ids {
+		one, err := s.DocNumbers([]string{id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if one.GetCardinality() != 1 {
+			t.Fatalf("%s: %d docs", id, one.GetCardinality())
+		}
+		want.Or(one)
+	}
+	if !got.Equals(want) || got.GetCardinality() != uint64(len(ids)) {
+		t.Fatalf("DocNumbers %v, want %v", got.ToArray(), want.ToArray())
 	}
 }

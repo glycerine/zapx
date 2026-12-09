@@ -93,11 +93,16 @@ func writeDocsWithLen(r *roaring.Bitmap, w io.Writer,
 
 // readDocs reads into r a postings list's documents that
 // writeDocsWithLen wrote as steps. It lays them out in roaring's
-// serialized form (no runs) in the scratch sbuf and has r read that in
-// place, as it reads a segment's own roaring bytes: nothing allocated
-// but the scratch, which the caller keeps for the next list (r
-// references it until then).
-func readDocs(r *roaring.Bitmap, b []byte, docs []uint32, sbuf []byte) ([]uint32, []byte, error) {
+// serialized form (no runs) in a buffer and has r read that in place,
+// as it reads a segment's own roaring bytes. docs is scratch, kept.
+//
+// The buffer is new, r's for good, unless reuse: roaring shares
+// containers read in place (copy on write) with the bitmaps r is ORed
+// into, taking their bytes as immutable as a segment's, so no one can
+// say when they are done with it. Only a caller that keeps no bitmap
+// built from r past its next read (a merge) passes reuse, and sbuf,
+// the buffer of r's last read, to be written over.
+func readDocs(r *roaring.Bitmap, b []byte, docs []uint32, sbuf []byte, reuse bool) ([]uint32, []byte, error) {
 	docs = docs[:0]
 	prev := uint64(0)
 	for len(b) > 0 {
@@ -129,10 +134,11 @@ func readDocs(r *roaring.Bitmap, b []byte, docs []uint32, sbuf []byte) ([]uint32
 		}
 		i = j
 	}
-	if cap(sbuf) < size {
+	if reuse && cap(sbuf) >= size {
+		sbuf = sbuf[:size]
+	} else {
 		sbuf = make([]byte, size)
 	}
-	sbuf = sbuf[:size]
 	le := binary.LittleEndian
 	le.PutUint32(sbuf, 12346) // serialCookieNoRunContainer
 	le.PutUint32(sbuf[4:], uint32(nc))
