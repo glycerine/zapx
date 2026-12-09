@@ -32,7 +32,8 @@ func TestPostingsDocsTakeTheSmallerForm(t *testing.T) {
 		it, err := d.fst.Iterator(nil, nil)
 		for err == nil {
 			k, v := it.Current()
-			if v&FSTValEncodingMask != FSTValEncoding1Hit {
+			if h0, _ := binary.Uvarint(s.mem[v:]); v&FSTValEncodingMask != FSTValEncoding1Hit && h0&1 == 0 {
+				// (a term in one document is one record, without a list)
 				p, perr := d.postingsListFromOffset(v, nil, nil)
 				if perr != nil {
 					t.Fatal(perr)

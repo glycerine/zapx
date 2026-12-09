@@ -38,22 +38,22 @@ func TestPostingsRecordIsLengths(t *testing.T) {
 				if perr != nil {
 					t.Fatal(perr)
 				}
-				tfLen, n1 := binary.Uvarint(s.mem[v:])
-				locLen, n2 := binary.Uvarint(s.mem[v+uint64(n1):])
-				if p.freqOffset != v-tfLen-locLen || (locLen > 0 && p.locOffset != v-locLen) {
-					t.Fatalf("%s %q: record %d %d at %d; streams at %d, %d", field, k, tfLen, locLen, v, p.freqOffset, p.locOffset)
-				}
 				if p.postings.GetCardinality() == 1 {
+					// one record (TestOneDocumentTermIsOneRecord); its freq
+					// stream, no header, is the posting's freq value alone
 					singles++
-					if n1+n2 != 2 {
-						t.Fatalf("%s %q: one doc; record lengths take %d bytes", field, k, n1+n2)
-					}
-					// no header: the stream is the posting's freq value alone
-					v, m := binary.Uvarint(s.mem[p.freqOffset:])
+					fv, m := binary.Uvarint(s.mem[p.freqOffset:])
 					pi := p.iterator(true, false, false, nil)
 					x, _ := pi.Next()
-					if freq, _, _ := decodeFreqLocs(v); x == nil || freq != x.Frequency() || uint64(m) != tfLen {
-						t.Fatalf("%s %q: one doc; freq stream %d bytes, its value %d bytes", field, k, tfLen, m)
+					if freq, _, _ := decodeFreqLocs(fv); x == nil || freq != x.Frequency() || uint64(m) != p.freqLen {
+						t.Fatalf("%s %q: one doc; freq stream %d bytes, its value %d bytes", field, k, p.freqLen, m)
+					}
+				} else {
+					h, n1 := binary.Uvarint(s.mem[v:])
+					tfLen := h >> 1
+					locLen, _ := binary.Uvarint(s.mem[v+uint64(n1):])
+					if p.freqOffset != v-tfLen-locLen || (locLen > 0 && p.locOffset != v-locLen) {
+						t.Fatalf("%s %q: record %d %d at %d; streams at %d, %d", field, k, tfLen, locLen, v, p.freqOffset, p.locOffset)
 					}
 				}
 			}

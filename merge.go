@@ -426,8 +426,31 @@ func writePostings(postings *roaring.Bitmap, tfEncoder, locEncoder *chunkedIntCo
 		}
 	}
 
+	// a term in one document, its streams of one chunk (no headers): one
+	// record, its document shifted with the low bit set, then the
+	// posting's freq value and location run (PostingsList.readSingle).
+	// Not when the writer processes bytes: the reader parses them raw.
+	if termCardinality == 1 && w.processor == nil &&
+		len(tfEncoder.chunkLens) == 1 && tfEncoder.FinalSize() > 0 {
+		postingsOffset := uint64(w.Count())
+		n := binary.PutUvarint(bufMaxVarintLen64, uint64(postings.Minimum())<<1|1)
+		if _, err = w.Write(bufMaxVarintLen64[:n]); err != nil {
+			return 0, err
+		}
+		if _, err = tfEncoder.Write(w); err != nil {
+			return 0, err
+		}
+		if locEncoder.FinalSize() > 0 {
+			if _, err = locEncoder.Write(w); err != nil {
+				return 0, err
+			}
+		}
+		return postingsOffset, nil
+	}
+
 	// the freq and location streams, then the record: their lengths
-	// (they end where it starts), and the documents
+	// (they end where it starts; the first shifted, the low bit clear),
+	// and the documents
 	var tfLen, locLen int
 	_, tfLen, err = tfEncoder.writeAt(w)
 	if err != nil {
@@ -441,7 +464,7 @@ func writePostings(postings *roaring.Bitmap, tfEncoder, locEncoder *chunkedIntCo
 
 	postingsOffset := uint64(w.Count())
 
-	n := binary.PutUvarint(bufMaxVarintLen64, uint64(tfLen))
+	n := binary.PutUvarint(bufMaxVarintLen64, uint64(tfLen)<<1)
 	_, err = w.Write(bufMaxVarintLen64[:n])
 	if err != nil {
 		return 0, err

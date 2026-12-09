@@ -296,9 +296,14 @@ func (rv *PostingsList) read(postingsOffset uint64, d *Dictionary) error {
 	var read int
 
 	// the freq and location streams' lengths: they end where the record
-	// starts (writePostings)
-	rv.freqLen, read = binary.Uvarint(d.sb.mem[postingsOffset+n : postingsOffset+binary.MaxVarintLen64])
+	// starts (writePostings); or, the low bit set, a term in one document
+	var h uint64
+	h, read = binary.Uvarint(d.sb.mem[postingsOffset+n : postingsOffset+binary.MaxVarintLen64])
 	n += uint64(read)
+	if h&1 == 1 {
+		return rv.readSingle(postingsOffset, n, h>>1, d)
+	}
+	rv.freqLen = h >> 1
 
 	rv.locLen, read = binary.Uvarint(d.sb.mem[postingsOffset+n : postingsOffset+n+binary.MaxVarintLen64])
 	n += uint64(read)
@@ -344,6 +349,55 @@ func (rv *PostingsList) read(postingsOffset uint64, d *Dictionary) error {
 
 	rv.chunkSize = chunkSize
 
+	return nil
+}
+
+// readSingle reads the record of a term in one document, doc: the
+// posting's freq value and its location run follow the record's first
+// n bytes (writePostings), each a stream of one chunk without a header,
+// their lengths what they hold.
+func (rv *PostingsList) readSingle(postingsOffset, n, doc uint64, d *Dictionary) error {
+	mem := d.sb.mem
+	if rv.postings == nil {
+		rv.postings = roaring.NewBitmap()
+	}
+	rv.postings.Clear()
+	rv.postings.Add(uint32(doc))
+
+	rv.freqOffset = postingsOffset + n
+	v, fl := binary.Uvarint(mem[rv.freqOffset:])
+	if fl <= 0 {
+		return fmt.Errorf("one-document postings: bad freq at %d", rv.freqOffset)
+	}
+	rv.freqLen = uint64(fl)
+	rv.locOffset, rv.locLen = termNotEncoded, 0
+	if freq, hasLocs, posOnly := decodeFreqLocs(v); hasLocs {
+		lo := rv.freqOffset + rv.freqLen
+		p := lo
+		if posOnly { // freq position steps
+			for k := uint64(0); k < freq; k++ {
+				_, m := binary.Uvarint(mem[p:])
+				if m <= 0 {
+					return fmt.Errorf("one-document postings: bad position at %d", p)
+				}
+				p += uint64(m)
+			}
+		} else { // the run's length, then the run
+			l, m := binary.Uvarint(mem[p:])
+			if m <= 0 {
+				return fmt.Errorf("one-document postings: bad locations at %d", p)
+			}
+			p += uint64(m) + l
+		}
+		rv.locOffset, rv.locLen = lo, p-lo
+	}
+	rv.incrementBytesRead(n + rv.freqLen + rv.locLen)
+
+	chunkSize, err := getChunkSize(d.sb.chunkMode, 1, d.sb.numDocs)
+	if err != nil {
+		return fmt.Errorf("failed to get chunk size: %v", err)
+	}
+	rv.chunkSize = chunkSize
 	return nil
 }
 
