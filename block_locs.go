@@ -102,6 +102,9 @@ type locRunWriter struct {
 	n                           int
 	dp, ds, ln                  [blockLocs]int64
 
+	// postField: the field of the run's postings list
+	postField uint64
+
 	// counting: keep only the count of the bytes (counted), not them
 	counting bool
 	counted  int
@@ -172,6 +175,11 @@ func (w *locRunWriter) finish() []byte {
 		w.endGroup()
 	}
 	return w.buf
+}
+
+// finishRun ends the run of freq locations and returns its bytes.
+func (w *locRunWriter) finishRun(freq uint64) []byte {
+	return w.finish()
 }
 
 func sameAP(a, b []uint64) bool {
