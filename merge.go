@@ -346,7 +346,8 @@ func mergeTermFreqNormLocsByCopying(term []byte, postItr *PostingsIterator,
 
 func mergeTermFreqNormLocs(fieldsMap map[string]uint16, term []byte, postItr *PostingsIterator,
 	newDocNums []uint64, newRoaring *roaring.Bitmap,
-	tfEncoder *chunkedIntCoder, locEncoder *chunkedIntCoder, bufLoc []byte, locFmt locFormat) (
+	tfEncoder *chunkedIntCoder, locEncoder *chunkedIntCoder, bufLoc []byte, locFmt locFormat,
+	postField uint64, lw *locRunWriter) (
 	lastDocNum uint64, lastFreq uint64, lastNorm uint64, bufLocOut []byte, err error) {
 	next, err := postItr.Next()
 	for next != nil && err == nil {
@@ -367,33 +368,37 @@ func mergeTermFreqNormLocs(fieldsMap map[string]uint16, term []byte, postItr *Po
 
 		locs := next.Locations()
 
-		if nextFreq > 0 {
-			err = tfEncoder.Add(hitNewDocNum,
-				encodeFreqHasLocs(nextFreq, len(locs) > 0), nextNorm)
-		} else {
-			err = tfEncoder.Add(hitNewDocNum,
-				encodeFreqHasLocs(nextFreq, len(locs) > 0))
-		}
-		if err != nil {
-			return 0, 0, 0, nil, err
-		}
-
+		posOnly := false
 		if len(locs) > 0 {
-			var lw locRunWriter
 			lw.reset(locFmt, bufLoc[:0])
+			lw.postField = postField
 			for _, loc := range locs {
 				lw.add(uint64(fieldsMap[loc.Field()]-1),
 					loc.Pos(), loc.Start(), loc.End(), loc.ArrayPositions())
 			}
-			bufLoc = lw.finish()
-			err = locEncoder.Add(hitNewDocNum, uint64(len(bufLoc)))
+			run := lw.finishRun(nextFreq)
+			posOnly = lw.posOnly
+			if !posOnly {
+				bufLoc = run
+				err = locEncoder.Add(hitNewDocNum, uint64(len(run)))
+				if err != nil {
+					return 0, 0, 0, nil, err
+				}
+			}
+			err = locEncoder.AddBytes(hitNewDocNum, run)
 			if err != nil {
 				return 0, 0, 0, nil, err
 			}
-			err = locEncoder.AddBytes(hitNewDocNum, bufLoc)
-			if err != nil {
-				return 0, 0, 0, nil, err
-			}
+		}
+
+		fl := encodeFreqLocs(nextFreq, len(locs) > 0, posOnly)
+		if nextFreq > 0 {
+			err = tfEncoder.Add(hitNewDocNum, fl, nextNorm)
+		} else {
+			err = tfEncoder.Add(hitNewDocNum, fl)
+		}
+		if err != nil {
+			return 0, 0, 0, nil, err
 		}
 
 		lastDocNum = hitNewDocNum

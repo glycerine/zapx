@@ -102,8 +102,14 @@ type locRunWriter struct {
 	n                           int
 	dp, ds, ln                  [blockLocs]int64
 
-	// postField: the field of the run's postings list
+	// postField: the field of the run's postings list. While every
+	// location is a position in it alone (no offsets, no array
+	// positions), in order, posOnly holds and pbuf their steps.
 	postField uint64
+	posOnly   bool
+	pbuf      []byte
+	lastPos   uint64
+	npos      uint64
 
 	// counting: keep only the count of the bytes (counted), not them
 	counting bool
@@ -123,12 +129,16 @@ func (w *locRunWriter) size() int { return w.counted + len(w.buf) }
 
 // reset starts a run of format f, appending to buf.
 func (w *locRunWriter) reset(f locFormat, buf []byte) {
+	w.posOnly, w.pbuf, w.lastPos, w.npos = true, w.pbuf[:0], 0, 0
 	w.f, w.buf, w.st = f, buf, newLocState()
 	w.inGroup, w.opened, w.n = false, false, 0
 }
 
 // add appends a location to the run.
 func (w *locRunWriter) add(field, pos, start, end uint64, ap []uint64) {
+	if w.posOnly {
+		w.notePos(field, pos, start, end, len(ap))
+	}
 	if w.f != locsBlock {
 		w.buf = appendLoc(w.buf, &w.st, w.f == locsDelta, field, pos, start, end, ap)
 		return
@@ -157,6 +167,13 @@ func (w *locRunWriter) add(field, pos, start, end uint64, ap []uint64) {
 // addPacked appends a group whose body bleve's analysis packed
 // (appendPackedGroup) to the run.
 func (w *locRunWriter) addPacked(field uint64, ap []uint64, n int, body []byte) error {
+	if w.posOnly && w.f == locsBlock {
+		if err := visitGroupBody(body, n, func(pos, start, end uint64) {
+			w.notePos(field, pos, start, end, len(ap))
+		}); err != nil {
+			return err
+		}
+	}
 	if w.f != locsBlock {
 		return visitGroupBody(body, n, func(pos, start, end uint64) {
 			w.add(field, pos, start, end, ap)
@@ -177,9 +194,29 @@ func (w *locRunWriter) finish() []byte {
 	return w.buf
 }
 
-// finishRun ends the run of freq locations and returns its bytes.
+// notePos keeps a location's position step while the run is of
+// positions only.
+func (w *locRunWriter) notePos(field, pos, start, end uint64, nap int) {
+	if field != w.postField || start != 0 || end != 0 || nap != 0 || pos < w.lastPos {
+		w.posOnly = false
+		return
+	}
+	w.pbuf = binary.AppendUvarint(w.pbuf, pos-w.lastPos)
+	w.lastPos = pos
+	w.npos++
+}
+
+// finishRun ends the run of a posting of freq and returns its bytes. A
+// run of freq positions only (posOnly after) is its position steps as
+// uvarints, nothing else: the reader knows the count (freq) and field.
+// Any other run is in the segment's format, after its length.
 func (w *locRunWriter) finishRun(freq uint64) []byte {
-	return w.finish()
+	b := w.finish()
+	if w.posOnly && w.npos == freq && freq > 0 {
+		return w.pbuf
+	}
+	w.posOnly = false
+	return b
 }
 
 func sameAP(a, b []uint64) bool {

@@ -96,6 +96,7 @@ var NormBits1Hit = uint64(1)
 // PostingsList is an in-memory representation of a postings list
 type PostingsList struct {
 	sb             *SegmentBase
+	field          string // the dictionary's
 	postingsOffset uint64
 	freqOffset     uint64
 	locOffset      uint64
@@ -421,61 +422,105 @@ func (i *PostingsIterator) loadChunk(chunk int) error {
 	return nil
 }
 
-func (i *PostingsIterator) readFreqNormHasLocs() (uint64, uint64, bool, error) {
+// readFreqNormHasLocs reads a posting's freq, norm, whether it has
+// locations, and whether they are positions only (see encodeFreqLocs).
+func (i *PostingsIterator) readFreqNormHasLocs() (freq, normBits uint64, hasLocs, posOnly bool, err error) {
 	if i.normBits1Hit != 0 {
-		return 1, i.normBits1Hit, false, nil
+		return 1, i.normBits1Hit, false, false, nil
 	}
 
-	freqHasLocs, err := i.freqNormReader.readUvarint()
+	v, err := i.freqNormReader.readUvarint()
 	if err != nil {
-		return 0, 0, false, fmt.Errorf("error reading frequency: %v", err)
+		return 0, 0, false, false, fmt.Errorf("error reading frequency: %v", err)
 	}
 
-	freq, hasLocs := decodeFreqHasLocs(freqHasLocs)
+	freq, hasLocs, posOnly = decodeFreqLocs(v)
 	if freq == 0 {
-		return freq, 0, hasLocs, nil
+		return freq, 0, hasLocs, posOnly, nil
 	}
 
-	normBits, err := i.freqNormReader.readUvarint()
+	normBits, err = i.freqNormReader.readUvarint()
 	if err != nil {
-		return 0, 0, false, fmt.Errorf("error reading norm: %v", err)
+		return 0, 0, false, false, fmt.Errorf("error reading norm: %v", err)
 	}
 
-	return freq, normBits, hasLocs, nil
+	return freq, normBits, hasLocs, posOnly, nil
 }
 
-func (i *PostingsIterator) skipFreqNormReadHasLocs() (bool, error) {
+func (i *PostingsIterator) skipFreqNormReadHasLocs() (freq uint64, hasLocs, posOnly bool, err error) {
 	if i.normBits1Hit != 0 {
-		return false, nil
+		return 1, false, false, nil
 	}
 
-	freqHasLocs, err := i.freqNormReader.readUvarint()
+	v, err := i.freqNormReader.readUvarint()
 	if err != nil {
-		return false, fmt.Errorf("error reading freqHasLocs: %v", err)
+		return 0, false, false, fmt.Errorf("error reading freqHasLocs: %v", err)
 	}
 
-	freq, hasLocs := decodeFreqHasLocs(freqHasLocs)
+	freq, hasLocs, posOnly = decodeFreqLocs(v)
 	if freq == 0 {
-		return hasLocs, nil
+		return freq, hasLocs, posOnly, nil
 	}
 
 	i.freqNormReader.SkipUvarint() // Skip normBits.
 
-	return hasLocs, nil // See decodeFreqHasLocs() / hasLocs.
+	return freq, hasLocs, posOnly, nil
 }
 
-func encodeFreqHasLocs(freq uint64, hasLocs bool) uint64 {
-	rv := freq << 1
+// encodeFreqLocs: a posting's freq, whether it has locations, and
+// whether they are positions only: then its run of locations is just
+// freq position steps, as uvarints (locRunWriter.finishRun); otherwise
+// it is its length and then the run in the segment's format.
+func encodeFreqLocs(freq uint64, hasLocs, posOnly bool) uint64 {
+	rv := freq << 2
 	if hasLocs {
-		rv = rv | 0x01 // 0'th LSB encodes whether there are locations
+		rv |= 1
+	}
+	if posOnly {
+		rv |= 2
 	}
 	return rv
 }
 
-func decodeFreqHasLocs(freqHasLocs uint64) (uint64, bool) {
-	freq := freqHasLocs >> 1
-	hasLocs := freqHasLocs&0x01 != 0
-	return freq, hasLocs
+func encodeFreqHasLocs(freq uint64, hasLocs bool) uint64 {
+	return encodeFreqLocs(freq, hasLocs, false)
+}
+
+func decodeFreqLocs(v uint64) (freq uint64, hasLocs, posOnly bool) {
+	return v >> 2, v&1 != 0, v&2 != 0
+}
+
+// skipLocs skips a posting's run of locations.
+func (i *PostingsIterator) skipLocs(freq uint64, posOnly bool) error {
+	if posOnly {
+		for k := uint64(0); k < freq; k++ {
+			i.locReader.SkipUvarint()
+		}
+		return nil
+	}
+	numLocsBytes, err := i.locReader.readUvarint()
+	if err != nil {
+		return fmt.Errorf("error reading location numLocsBytes: %v", err)
+	}
+	i.locReader.SkipBytes(int(numLocsBytes))
+	return nil
+}
+
+// readPosLocations reads a run of freq positions only, in the postings
+// list's field.
+func (i *PostingsIterator) readPosLocations(rv *Posting, freq uint64) error {
+	var pos uint64
+	for j := uint64(0); j < freq; j++ {
+		d, err := i.locReader.readUvarint()
+		if err != nil {
+			return fmt.Errorf("error reading position: %v", err)
+		}
+		pos += d
+		l := &i.nextLocs[j]
+		l.field, l.pos, l.start, l.end, l.ap = i.postings.field, pos, 0, 0, l.ap[:0]
+		rv.locs = append(rv.locs, l)
+	}
+	return nil
 }
 
 // readLocation processes all the integers on the stream representing a single
@@ -561,9 +606,9 @@ func (i *PostingsIterator) nextAtOrAfter(atOrAfter uint64) (segment.Posting, err
 	}
 
 	var normBits uint64
-	var hasLocs bool
+	var hasLocs, posOnly bool
 
-	rv.freq, normBits, hasLocs, err = i.readFreqNormHasLocs()
+	rv.freq, normBits, hasLocs, posOnly, err = i.readFreqNormHasLocs()
 	if err != nil {
 		return nil, err
 	}
@@ -585,6 +630,10 @@ func (i *PostingsIterator) nextAtOrAfter(atOrAfter uint64) (segment.Posting, err
 				i.nextSegmentLocs = make([]segment.Location, rv.freq, rv.freq*2)
 			}
 			rv.locs = i.nextSegmentLocs[:0]
+		}
+
+		if posOnly {
+			return rv, i.readPosLocations(rv, rv.freq)
 		}
 
 		numLocsBytes, err := i.locReader.readUvarint()
@@ -720,9 +769,9 @@ func (i *PostingsIterator) nextBytes() (
 
 	startFreqNorm := i.freqNormReader.remainingLen()
 
-	var hasLocs bool
+	var hasLocs, posOnly bool
 
-	freq, normBits, hasLocs, err = i.readFreqNormHasLocs()
+	freq, normBits, hasLocs, posOnly, err = i.readFreqNormHasLocs()
 	if err != nil {
 		return 0, 0, 0, nil, nil, err
 	}
@@ -733,14 +782,9 @@ func (i *PostingsIterator) nextBytes() (
 	if hasLocs {
 		startLoc := i.locReader.remainingLen()
 
-		numLocsBytes, err := i.locReader.readUvarint()
-		if err != nil {
-			return 0, 0, 0, nil, nil,
-				fmt.Errorf("error reading location nextBytes numLocs: %v", err)
+		if err := i.skipLocs(freq, posOnly); err != nil {
+			return 0, 0, 0, nil, nil, err
 		}
-
-		// skip over all the location bytes
-		i.locReader.SkipBytes(int(numLocsBytes))
 
 		endLoc := i.locReader.remainingLen()
 		bytesLoc = i.locReader.readBytes(startLoc, endLoc)
@@ -816,19 +860,13 @@ func (i *PostingsIterator) currChunkNext(nChunk uint32) error {
 	}
 
 	// read off freq/offsets even though we don't care about them
-	hasLocs, err := i.skipFreqNormReadHasLocs()
+	freq, hasLocs, posOnly, err := i.skipFreqNormReadHasLocs()
 	if err != nil {
 		return err
 	}
 
 	if i.includeLocs && hasLocs {
-		numLocsBytes, err := i.locReader.readUvarint()
-		if err != nil {
-			return fmt.Errorf("error reading location numLocsBytes: %v", err)
-		}
-
-		// skip over all the location bytes
-		i.locReader.SkipBytes(int(numLocsBytes))
+		return i.skipLocs(freq, posOnly)
 	}
 
 	return nil

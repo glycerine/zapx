@@ -92,7 +92,8 @@ func TestPosLocsRunIsItsPositions(t *testing.T) {
 // Segments of the block format hold exactly what v17 segments do when
 // runs of positions only mix with others; through skipping (Advance),
 // merges that copy runs and merges that write them again, from and to
-// other formats. Positions only cost under 1.6 bytes each.
+// other formats. Runs of positions only take hardly more than their
+// steps as uvarints.
 func TestPosLocsSegments(t *testing.T) {
 	dir := t.TempDir()
 	v17, dl, bl := &ZapPlugin{}, NewDeltaLocsPlugin(), NewBlockLocsPlugin()
@@ -110,7 +111,7 @@ func TestPosLocsSegments(t *testing.T) {
 		t.Fatalf("v17 and block segments differ: %s", d)
 	}
 	// locations of body: bytes per location
-	locBytes, nlocs := 0, 0
+	locBytes, nlocs, ideal := 0, 0, 0
 	d, err := bA.dictionary("body")
 	if err != nil {
 		t.Fatal(err)
@@ -130,13 +131,19 @@ func TestPosLocsSegments(t *testing.T) {
 			pi := p.iterator(true, true, true, nil)
 			for x, err := pi.Next(); x != nil && err == nil; x, err = pi.Next() {
 				nlocs += len(x.Locations())
+				prev := uint64(0)
+				for _, l := range x.Locations() {
+					ideal += len(binary.AppendUvarint(nil, l.Pos()-prev))
+					prev = l.Pos()
+				}
 			}
 		}
 		err = it.Next()
 	}
-	t.Logf("body: %d locations in %d bytes: %.2f B/loc", nlocs, locBytes, float64(locBytes)/float64(nlocs))
-	if float64(locBytes) > 1.6*float64(nlocs) {
-		t.Errorf("body: %.2f bytes a location, want under 1.6", float64(locBytes)/float64(nlocs))
+	t.Logf("body: %d locations in %d bytes: %.2f B/loc; their steps as uvarints %d bytes",
+		nlocs, locBytes, float64(locBytes)/float64(nlocs), ideal)
+	if locBytes*100 > ideal*105 {
+		t.Errorf("body: locations take %d bytes, their steps %d: want within 5%%", locBytes, ideal)
 	}
 	// skipping: Advance to every third doc gives v17's locations there
 	for _, term := range []string{"w0", "w5", "w77", "cold"} {

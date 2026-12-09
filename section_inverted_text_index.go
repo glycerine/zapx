@@ -85,6 +85,7 @@ func mergeAndPersistInvertedSection(segments []*SegmentBase, dropsIn []*roaring.
 	closeCh chan struct{}, locFmt locFormat) (map[int]int, error) {
 	var bufMaxVarintLen64 []byte = make([]byte, binary.MaxVarintLen64)
 	var bufLoc []byte
+	var mlw locRunWriter
 
 	var postings, cardPL *PostingsList
 	var postItr *PostingsIterator
@@ -280,7 +281,7 @@ func mergeAndPersistInvertedSection(segments []*SegmentBase, dropsIn []*roaring.
 			} else {
 				lastDocNum, lastFreq, lastNorm, bufLoc, err = mergeTermFreqNormLocs(
 					fieldsMap, term, postItr, newDocNums[itrI], newRoaring,
-					tfEncoder, locEncoder, bufLoc, locFmt)
+					tfEncoder, locEncoder, bufLoc, locFmt, uint64(fieldID), &mlw)
 			}
 			if err != nil {
 				return nil, err
@@ -534,6 +535,7 @@ func (io *invertedIndexOpaque) writeDicts(w *FileWriter) error {
 	tfEncoder := newChunkedIntCoder(1024, uint64(len(io.results)-1))
 	locEncoder := newChunkedIntCoder(1024, uint64(len(io.results)-1))
 	var locBuf []byte // one (doc, term) run of encoded locations
+	var lw locRunWriter
 
 	// each doc's terms, for doc values: the last segment's lists, kept
 	docTermMap := io.docTermMap
@@ -593,23 +595,12 @@ func (io *invertedIndexOpaque) writeDicts(w *FileWriter) error {
 
 				freqNorm := freqNorms[freqNormOffset]
 
-				// check if freq/norm is enabled
-				if freqNorm.freq > 0 {
-					err = tfEncoder.Add(docNum,
-						encodeFreqHasLocs(freqNorm.freq, freqNorm.numLocs > 0),
-						uint64(math.Float32bits(freqNorm.norm)))
-				} else {
-					// if disabled, then skip the norm part
-					err = tfEncoder.Add(docNum,
-						encodeFreqHasLocs(freqNorm.freq, freqNorm.numLocs > 0))
-				}
-				if err != nil {
-					return err
-				}
-
+				// the locations first: whether they are positions only
+				// goes with the freq
+				posOnly := false
 				if freqNorm.numLocs > 0 {
-					var lw locRunWriter
 					lw.reset(io.locFmt, locBuf[:0])
+					lw.postField = uint64(fieldID)
 					docRuns := runs[runOffset : runOffset+int(freqNorm.numRuns)]
 					runOffset += int(freqNorm.numRuns)
 					numUnpacked := freqNorm.numLocs
@@ -629,16 +620,33 @@ func (io *invertedIndexOpaque) writeDicts(w *FileWriter) error {
 							return err
 						}
 					}
-					locBuf = lw.finish()
-					err = locEncoder.Add(docNum, uint64(len(locBuf)))
-					if err != nil {
-						return err
+					run := lw.finishRun(uint64(freqNorm.freq))
+					posOnly = lw.posOnly
+					if !posOnly {
+						locBuf = run
+						err = locEncoder.Add(docNum, uint64(len(run)))
+						if err != nil {
+							return err
+						}
 					}
-					err = locEncoder.AddBytes(docNum, locBuf)
+					err = locEncoder.AddBytes(docNum, run)
 					if err != nil {
 						return err
 					}
 					locOffset += numUnpacked
+				}
+
+				// check if freq/norm is enabled
+				fl := encodeFreqLocs(freqNorm.freq, freqNorm.numLocs > 0, posOnly)
+				if freqNorm.freq > 0 {
+					err = tfEncoder.Add(docNum, fl,
+						uint64(math.Float32bits(freqNorm.norm)))
+				} else {
+					// if disabled, then skip the norm part
+					err = tfEncoder.Add(docNum, fl)
+				}
+				if err != nil {
+					return err
 				}
 
 				freqNormOffset++
