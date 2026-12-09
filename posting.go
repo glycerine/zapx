@@ -102,6 +102,8 @@ type PostingsList struct {
 	postingsOffset uint64
 	freqOffset     uint64
 	locOffset      uint64
+	freqLen        uint64 // the streams' bytes
+	locLen         uint64
 	postings       *roaring.Bitmap
 	except         *roaring.Bitmap
 
@@ -216,13 +218,13 @@ func (p *PostingsList) iterator(includeFreq, includeNorm, includeLocs bool,
 	// initialize freq chunk reader; the norms are the field lengths
 	if rv.includeFreqNorm {
 		rv.lens, _, _, _ = p.sb.FieldLengths(p.field)
-		rv.freqNormReader = newChunkedIntDecoder(p.sb.mem, p.freqOffset, rv.freqNormReader, p.sb.fileReader)
+		rv.freqNormReader = newChunkedIntDecoder(p.sb.mem, p.freqOffset, p.freqLen, rv.freqNormReader, p.sb.fileReader)
 		rv.incrementBytesRead(rv.freqNormReader.getBytesRead())
 	}
 
 	// initialize the loc chunk reader
 	if rv.includeLocs {
-		rv.locReader = newChunkedIntDecoder(p.sb.mem, p.locOffset, rv.locReader, p.sb.fileReader)
+		rv.locReader = newChunkedIntDecoder(p.sb.mem, p.locOffset, p.locLen, rv.locReader, p.sb.fileReader)
 		rv.incrementBytesRead(rv.locReader.getBytesRead())
 	}
 
@@ -292,11 +294,21 @@ func (rv *PostingsList) read(postingsOffset uint64, d *Dictionary) error {
 	var n uint64
 	var read int
 
-	rv.freqOffset, read = binary.Uvarint(d.sb.mem[postingsOffset+n : postingsOffset+binary.MaxVarintLen64])
+	// the freq and location streams' lengths: they end where the record
+	// starts (writePostings)
+	rv.freqLen, read = binary.Uvarint(d.sb.mem[postingsOffset+n : postingsOffset+binary.MaxVarintLen64])
 	n += uint64(read)
 
-	rv.locOffset, read = binary.Uvarint(d.sb.mem[postingsOffset+n : postingsOffset+n+binary.MaxVarintLen64])
+	rv.locLen, read = binary.Uvarint(d.sb.mem[postingsOffset+n : postingsOffset+n+binary.MaxVarintLen64])
 	n += uint64(read)
+
+	rv.freqOffset, rv.locOffset = termNotEncoded, termNotEncoded
+	if rv.freqLen > 0 {
+		rv.freqOffset = postingsOffset - rv.locLen - rv.freqLen
+	}
+	if rv.locLen > 0 {
+		rv.locOffset = postingsOffset - rv.locLen
+	}
 
 	var postingsLen uint64
 	postingsLen, read = binary.Uvarint(d.sb.mem[postingsOffset+n : postingsOffset+n+binary.MaxVarintLen64])

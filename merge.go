@@ -426,27 +426,28 @@ func writePostings(postings *roaring.Bitmap, tfEncoder, locEncoder *chunkedIntCo
 		}
 	}
 
-	var tfOffset uint64
-	tfOffset, _, err = tfEncoder.writeAt(w)
+	// the freq and location streams, then the record: their lengths
+	// (they end where it starts), and the documents
+	var tfLen, locLen int
+	_, tfLen, err = tfEncoder.writeAt(w)
 	if err != nil {
 		return 0, err
 	}
 
-	var locOffset uint64
-	locOffset, _, err = locEncoder.writeAt(w)
+	_, locLen, err = locEncoder.writeAt(w)
 	if err != nil {
 		return 0, err
 	}
 
 	postingsOffset := uint64(w.Count())
 
-	n := binary.PutUvarint(bufMaxVarintLen64, tfOffset)
+	n := binary.PutUvarint(bufMaxVarintLen64, uint64(tfLen))
 	_, err = w.Write(bufMaxVarintLen64[:n])
 	if err != nil {
 		return 0, err
 	}
 
-	n = binary.PutUvarint(bufMaxVarintLen64, locOffset)
+	n = binary.PutUvarint(bufMaxVarintLen64, uint64(locLen))
 	_, err = w.Write(bufMaxVarintLen64[:n])
 	if err != nil {
 		return 0, err

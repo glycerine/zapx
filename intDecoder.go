@@ -32,7 +32,9 @@ type chunkedIntDecoder struct {
 }
 
 // newChunkedIntDecoder expects an optional or reset chunkedIntDecoder for better reuse.
-func newChunkedIntDecoder(buf []byte, offset uint64, rv *chunkedIntDecoder, fr *FileReader) *chunkedIntDecoder {
+// The stream at offset is length bytes: its header holds every chunk's
+// end but the last, which the length gives (chunkedIntCoder.Write).
+func newChunkedIntDecoder(buf []byte, offset, length uint64, rv *chunkedIntDecoder, fr *FileReader) *chunkedIntDecoder {
 	if rv == nil {
 		rv = &chunkedIntDecoder{startOffset: offset, data: buf}
 	} else {
@@ -54,9 +56,12 @@ func newChunkedIntDecoder(buf []byte, offset uint64, rv *chunkedIntDecoder, fr *
 	} else {
 		rv.chunkOffsets = make([]uint64, int(numChunks))
 	}
-	for i := 0; i < int(numChunks); i++ {
+	for i := 0; i+1 < int(numChunks); i++ {
 		rv.chunkOffsets[i], read = binary.Uvarint(buf[offset+n : offset+n+binary.MaxVarintLen64])
 		n += uint64(read)
+	}
+	if numChunks > 0 {
+		rv.chunkOffsets[numChunks-1] = length - n
 	}
 	rv.bytesRead += n
 	rv.dataStartOffset = offset + n

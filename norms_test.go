@@ -63,18 +63,17 @@ func TestNormsAreTheFieldLengths(t *testing.T) {
 					t.Fatal(perr)
 				}
 				if v&FSTValEncodingMask != FSTValEncoding1Hit {
-					fo, n1 := binary.Uvarint(s.mem[v:])
-					lo, _ := binary.Uvarint(s.mem[v+uint64(n1):])
-					if lo == termNotEncoded {
+					if p.locLen == 0 {
 						t.Fatalf("%s %s: no locations", name, field)
 					}
-					// less the chunk header: their count and offsets
+					// less the chunk header: their count and all ends but the last
+					fo := p.freqOffset
 					nc, h := binary.Uvarint(s.mem[fo:])
-					for k := uint64(0); k < nc; k++ {
+					for k := uint64(1); k < nc; k++ {
 						_, m := binary.Uvarint(s.mem[fo+uint64(h):])
 						h += m
 					}
-					tfBytes += int(lo-fo) - h
+					tfBytes += int(p.freqLen) - h
 				}
 				pi := p.iterator(true, true, false, nil)
 				for x, xerr := pi.Next(); x != nil && xerr == nil; x, xerr = pi.Next() {

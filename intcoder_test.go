@@ -35,8 +35,8 @@ func TestChunkIntCoder(t *testing.T) {
 			vals: [][]uint64{
 				{3},
 			},
-			// 1 chunk, chunk-0 length 1, value 3
-			expected: []byte{0x1, 0x1, 0x3},
+			// 1 chunk (its end, the last, is not written), value 3
+			expected: []byte{0x1, 0x3},
 		},
 		{
 			maxDocNum: 1,
@@ -46,8 +46,9 @@ func TestChunkIntCoder(t *testing.T) {
 				{3},
 				{7},
 			},
-			// 2 chunks, chunk-0 offset 1, chunk-1 offset 2, value 3, value 7
-			expected: []byte{0x2, 0x1, 0x2, 0x3, 0x7},
+			// 2 chunks, chunk-0 offset 1 (chunk-1's, the last, is not
+			// written), value 3, value 7
+			expected: []byte{0x2, 0x1, 0x3, 0x7},
 		},
 	}
 

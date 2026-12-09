@@ -120,14 +120,11 @@ func TestPosLocsSegments(t *testing.T) {
 	for err == nil {
 		_, v := it.Current()
 		if v&FSTValEncodingMask != FSTValEncoding1Hit {
-			fo, n1 := binary.Uvarint(bA.mem[v:])
-			lo, _ := binary.Uvarint(bA.mem[v+uint64(n1):])
-			_ = fo
-			locBytes += int(v - lo)
 			p, err := d.postingsListFromOffset(v, nil, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
+			locBytes += int(p.locLen)
 			pi := p.iterator(true, true, true, nil)
 			for x, err := pi.Next(); x != nil && err == nil; x, err = pi.Next() {
 				nlocs += len(x.Locations())
